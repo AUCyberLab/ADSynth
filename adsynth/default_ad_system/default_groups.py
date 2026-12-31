@@ -1,11 +1,11 @@
-from adsynth.DATABASE import edge_operation, get_node_index, node_operation
+from adsynth.DATABASE import NODES, edge_operation, get_node_index, node_operation
 from adsynth.entities.acls import cn
 from adsynth.entities.groups import get_forest_default_group_members_list, get_forest_default_groups_list
 
 # Idea Ref: ADSimulator, DBCreator and Microsoft, https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/manage/understand-security-groups
-def create_default_groups(domain_name, domain_sid, old_domain_name):
+def create_default_groups(domain_name, domain_sid):
     default_groups_list = get_forest_default_groups_list(
-        domain_name, domain_sid, old_domain_name)
+        domain_name, domain_sid)
     for default_group in default_groups_list:
         default_group_properties = default_group["Properties"]
         gname = default_group["Properties"]["name"]
@@ -26,9 +26,9 @@ def create_default_groups(domain_name, domain_sid, old_domain_name):
         node_operation("Group", keys, values, id_lookup)
 
 # Ref: ADSimulator and Microsoft, https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/manage/understand-security-groups
-def generate_default_member_of(domain_name, domain_sid, old_domain_name):
+def generate_default_member_of(domain_name, domain_sid):
     standard_group_members_list = get_forest_default_group_members_list(
-        domain_name, domain_sid, old_domain_name)
+        domain_name, domain_sid)
     for group_member in standard_group_members_list:
         add_member_of_relationship(group_member)
 
@@ -37,6 +37,10 @@ def add_member_of_relationship(ad_object):
     try:
         start_index = get_node_index(ad_object["MemberId"], "objectid")
         end_index = get_node_index(ad_object["GroupId"], "objectid")
+        # The template lists the main domain controller by RID 1000, which is
+        # the RID of an admin group here, so we also compare the object type
+        if ad_object["MemberType"] not in NODES[start_index]["labels"]:
+            return
         rel_type = "MemberOf"
         props = ["isacl"]
         values = [False]

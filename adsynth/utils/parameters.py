@@ -90,6 +90,25 @@ def get_int_param_value_with_upper_limit(node, key, parameters, max_value):
     except:
         return DEFAULT_CONFIGURATIONS[node][key]
 
+def get_weighted_list(shares, items, default, setting):
+    """
+    Return a list in which each item occurs as often as its share.
+
+    The shares are weights, so they may add up to any positive number, and an
+    item without a share is left out. When a share is not a whole number of at
+    least 0, or when all shares are 0, we use the default list and say so.
+    """
+    unknown = [key for key in shares if key not in items]
+    if unknown:
+        print(f"Warning: we ignore unknown entries in {setting}: {', '.join(unknown)}")
+
+    counts = [shares.get(item, 0) for item in items]
+    if any(type(count) != int or count < 0 for count in counts) or sum(counts) == 0:
+        print(f"Warning: the shares in {setting} must be whole numbers of at least 0, and not all 0. We use the default shares.")
+        return default
+
+    return [item for item, count in zip(items, counts) for _ in range(count)]
+
 def print_computer_generation_parameters(enabled, has_laps, unconstrained_delegation, prob):
     print("\t- Enabled computer probability:", str(enabled), "%")
     print("\t- HasLaps computer probability:", str(has_laps), "%")

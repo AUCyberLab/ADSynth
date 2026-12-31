@@ -1,5 +1,5 @@
 import copy
-from adsynth.DATABASE import ADMIN_USERS, DISABLED_USERS, DISTRIBUTION_GROUPS, ENABLED_USERS, FOLDERS, KERBEROASTABLES, LOCAL_ADMINS, PAW_TIERS, S_TIERS, S_TIERS_LOCATIONS, SECURITY_GROUPS, WS_TIERS, WS_TIERS_LOCATIONS
+from adsynth.DATABASE import ADMIN_USERS, DISABLED_USERS, DISTRIBUTION_GROUPS, ENABLED_USERS, FOLDERS, KERBEROASTABLES, LOCAL_ADMINS, PAW_TIERS, S_TIERS, SECURITY_GROUPS, WS_TIERS
 from adsynth.adsynth_templates.servers import T1_SERVERS
 from adsynth.helpers.getters import get_list_param_value, get_locations
 from adsynth.helpers.objects import create_sub_objects
@@ -88,12 +88,4 @@ def create_ad_skeleton(domain_name, domain_sid, parameters, nTiers):
     KERBEROASTABLES.extend([])
     FOLDERS.extend([dict() for _ in range(nTiers)])
     DISTRIBUTION_GROUPS.extend([dict() for _ in range(nTiers)])
-    S_TIERS_LOCATIONS.extend([dict() for _ in range(nTiers)])
-    WS_TIERS_LOCATIONS.extend([dict() for _ in range(nTiers)])
-    
-    locations = get_locations(parameters)
-    for i in range(nTiers):
-        for l in locations:
-            S_TIERS_LOCATIONS[i][l] = list()
-            WS_TIERS_LOCATIONS[i][l] = list()  
  

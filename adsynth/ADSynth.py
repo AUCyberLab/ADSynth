@@ -9,6 +9,7 @@
 #	generate - Connects to the database, clears the DB, sets the schema, and generates random data
 
 # from neo4j import GraphDatabase
+import copy
 import getpass
 import cmd
 from collections import defaultdict
@@ -26,7 +27,7 @@ from adsynth.azure_ad_system.az_default_tenants import az_create_tenant
 from adsynth.azure_ad_system.az_default_subscriptions import az_create_subscriptions
 from adsynth.azure_ad_system.az_default_roles import az_create_roles
 from adsynth.azure_ad_system.az_default_users import az_create_users
-from adsynth.azure_ad_system.az_default_groups import az_create_groups
+from adsynth.azure_ad_system.az_default_groups import DEFAULT_GROUPS, az_create_groups
 from adsynth.azure_ad_system.az_default_service_principals import az_create_service_principals
 from adsynth.azure_ad_system.az_default_applications import az_create_applications
 from adsynth.azure_ad_system.az_default_relationships import az_assign_group_memberships, az_assign_roles
@@ -34,9 +35,11 @@ from adsynth.azure_ad_system.az_default_permissions import az_create_permissions
 from adsynth.azure_ad_system.az_default_management_groups import az_create_management_groups
 from adsynth.azure_ad_system.az_default_key_vaults import az_create_key_vaults
 from adsynth.azure_ad_system.az_default_vms import az_create_vms
+from adsynth.azure_ad_system.common import az_create_node, az_get_name
 from adsynth.entities.acls import cs
 from adsynth.helpers.about import print_adsynth_software_information
 from adsynth.helpers.getters import get_num_tiers, get_single_int_param_value
+from adsynth.helpers.metagraph_extractor import extract_rights_on_ous
 from adsynth.helpers.objects import segregate_list
 from adsynth.synthesizer.misconfig import create_misconfig_group_nesting, create_misconfig_permissions_on_groups, create_misconfig_permissions_on_individuals, create_misconfig_sessions
 from adsynth.synthesizer.object_placement import nest_groups, place_admin_users_in_tiers, place_computers_in_tiers, place_normal_users_in_tiers, place_users_in_groups
@@ -47,79 +50,40 @@ from adsynth.synthesizer.security_policies import apply_gpos, apply_restriction_
 from adsynth.synthesizer.sessions import create_dc_sessions, create_sessions
 from adsynth.utils.data import get_names_pool, get_surnames_pool, get_parameters_from_json, get_domains_pool
 from adsynth.utils.domains import get_domain_dn
-from adsynth.utils.parameters import print_all_parameters, get_int_param_value, get_perc_param_value
+from adsynth.utils.parameters import print_all_parameters, get_dict_param_value, get_int_param_value, get_perc_param_value
 from adsynth.adsynth_templates.default_config import DEFAULT_CONFIGURATIONS
 from adsynth.DATABASE import *
-from adsynth.azure_ai.smart_params import SmartParameterGenerator
 import json
 from timeit import default_timer as timer
 from datetime import datetime
-from adsynth.synthesizer.hybrid_seam import (
-    create_sync_links, create_user_synced_to_edges
-)
-from adsynth.synthesizer.nhi import create_non_humans
-from adsynth.hybrid_system.invariant_validators import (
-    validate_graph_invariants, print_validation_report
-)
 from adsynth.synthesizer.hybrid_seam import create_sync_links, create_user_synced_to_edges
 from adsynth.synthesizer.nhi import create_non_humans
 from adsynth.hybrid_system.invariant_validators import validate_graph_invariants, print_validation_report
-from adsynth.synthesizer.hybrid_seam import (
-    create_sync_links, create_user_synced_to_edges
-)
-from adsynth.synthesizer.nhi import create_non_humans
-from adsynth.hybrid_system.invariant_validators import (
-    validate_graph_invariants, print_validation_report
-)
 
 
-SYNC_RELATIONSHIPS = {}  # Maps AD object IDs to Azure object IDs
-HYBRID_OBJECTS = {}      # Tracks objects that exist in both environments
-CLOUD_ONLY_OBJECTS = {}  # Tracks cloud-only objects
-ON_PREM_ONLY_OBJECTS = {} # Tracks on-premises only objects
+def write_dataset(filename):
+	"""Write the graph to generated_datasets/<filename>.json, with one node or relationship per line"""
+	os.makedirs("generated_datasets", exist_ok=True)
+	with open(f"generated_datasets/{filename}.json", "w") as f:
+		for obj in NODES:
+			obj["type"] = "node"
+			if "runId" in obj["properties"]:
+				obj["properties"]["runId"] = filename
+			f.write(json.dumps(obj, separators=(',', ':')) + '\n')
+		for obj in EDGES:
+			obj["type"] = "relationship"
+			f.write(json.dumps(obj, separators=(',', ':')) + '\n')
 
-def reset_DB():
-	NODES.clear()
-	EDGES.clear()
-
-	for item in DATABASE_ID:
-		DATABASE_ID[item].clear()
-
-	dict_edges.clear()
-
-	for item in NODE_GROUPS:
-		NODE_GROUPS[item].clear()
-
-	GPLINK_OUS.clear()
-
-	GROUP_MEMBERS.clear()
-
-	SECURITY_GROUPS.clear()
-
-	LOCAL_ADMINS.clear()
-
-	ADMIN_USERS.clear()
-
-	ENABLED_USERS.clear() # processed names # Tiered
-
-	DISABLED_USERS.clear() # processed names
-
-	PAW_TIERS.clear() # Tiered
-
-	S_TIERS.clear() # Tiered
-
-	WS_TIERS.clear() # Tiered
-
-	COMPUTERS.clear() # All
-
-	ridcount.clear()
-
-	KERBEROASTABLES.clear() # processed names
-	
-	SYNC_RELATIONSHIPS.clear()
-	HYBRID_OBJECTS.clear()
-	CLOUD_ONLY_OBJECTS.clear()
-	ON_PREM_ONLY_OBJECTS.clear()
+def edge_fields(file_path):
+	"""Return where the type, start and end of an edge are in a graph file, for the import query"""
+	with open(file_path, encoding="utf-8") as f:
+		for line in f:
+			record = json.loads(line)
+			if record["type"] == "relationship":
+				if "relType" in record: # A graph of run.py
+					return "value.relType", "value.start", "value.end"
+				break
+	return "value.label", "value.start.id", "value.end.id"
 
 neo4j = None
 def safe_import_neo4j():
@@ -139,17 +103,17 @@ class Messages():
 																	   ,----,            
 														   ,--.      ,/   .`|       ,--, 
    ,---,           ,---,      .--.--.                    ,--.'|    ,`   .'  :     ,--.'| 
-  '  .' \        .'  .' `\   /  /    '.      ,---,   ,--,:  : |  ;    ;     /  ,--,  | : 
- /  ;    '.    ,---.'     \ |  :  /`. /     /_ ./|,`--.'`|  ' :.'___,/    ,',---.'|  : ' 
-:  :       \   |   |  .`\  |;  |  |--`,---, |  ' :|   :  :  | ||    :     | |   | : _' | 
-:  |   /\   \  :   : |  '  ||  :  ;_ /___/ \.  : |:   |   \ | :;    |.';  ; :   : |.'  | 
-|  :  ' ;.   : |   ' '  ;  : \  \    `.  \  \ ,' '|   : '  '; |`----'  |  | |   ' '  ; : 
-|  |  ;/  \   \\'   | ;  .  |  `----.   \  ;  `  ,''   ' ;.    ;    '   :  ; '   |  .'. | 
-'  :  | \  \ ,'|   | :  |  '  __ \  \  |\  \    ' |   | | \   |    |   |  ' |   | :  | ' 
-|  |  '  '--'  '   : | /  ;  /  /`--'  / '  \   | '   : |  ; .'    '   :  | '   : |  : ; 
-|  :  :        |   | '` ,/  '--'.     /   \  ;  ; |   | '`--'      ;   |.'  |   | '  ,/  
-|  | ,'        ;   :  .'      `--'---'     :  \  \\'   : |          '---'    ;   : ;--'   
-`--''          |   ,.'                      \  ' ;;   |.'                   |   ,/       
+  '  .' \\        .'  .' `\\   /  /    '.      ,---,   ,--,:  : |  ;    ;     /  ,--,  | : 
+ /  ;    '.    ,---.'     \\ |  :  /`. /     /_ ./|,`--.'`|  ' :.'___,/    ,',---.'|  : ' 
+:  :       \\   |   |  .`\\  |;  |  |--`,---, |  ' :|   :  :  | ||    :     | |   | : _' | 
+:  |   /\\   \\  :   : |  '  ||  :  ;_ /___/ \\.  : |:   |   \\ | :;    |.';  ; :   : |.'  | 
+|  :  ' ;.   : |   ' '  ;  : \\  \\    `.  \\  \\ ,' '|   : '  '; |`----'  |  | |   ' '  ; : 
+|  |  ;/  \\   \\'   | ;  .  |  `----.   \\  ;  `  ,''   ' ;.    ;    '   :  ; '   |  .'. | 
+'  :  | \\  \\ ,'|   | :  |  '  __ \\  \\  |\\  \\    ' |   | | \\   |    |   |  ' |   | :  | ' 
+|  |  '  '--'  '   : | /  ;  /  /`--'  / '  \\   | '   : |  ; .'    '   :  | '   : |  : ; 
+|  :  :        |   | '` ,/  '--'.     /   \\  ;  ; |   | '`--'      ;   |.'  |   | '  ,/  
+|  | ,'        ;   :  .'      `--'---'     :  \\  \\'   : |          '---'    ;   : ;--'   
+`--''          |   ,.'                      \\  ' ;;   |.'                   |   ,/       
 			   '---'                         `--` '---'                     '---'        
 																						 
 																																															  
@@ -208,7 +172,6 @@ class MainMenu(cmd.Cmd):
 		self.use_encryption = False
 		self.driver = None
 		self.connected = False
-		self.old_domain = None
 		self.domain = "TESTLAB.LOCALE"
 		self.current_time = int(time.time())
 		self.base_sid = "S-1-5-21-883232822-274137685-4173207997"
@@ -466,6 +429,13 @@ class MainMenu(cmd.Cmd):
 	def do_smartparams(self, args):
 		"""Generate parameters using Azure AI from natural language"""
 	
+		# Only this command needs these two packages, so ADSynth starts without them
+		try:
+			from adsynth.azure_ai.smart_params import SmartParameterGenerator
+		except ImportError as e:
+			print(f"The '{e.name}' module is not installed. This command needs two extra packages. Please install them using 'pip install openai python-dotenv'.")
+			return
+	
 		if not args.strip():
 			prompt = input("Describe your organization (e.g., 'Medium healthcare org with high security'): ")
 		else:
@@ -493,7 +463,7 @@ class MainMenu(cmd.Cmd):
 					
 					# Start with defaults and update with AI params
 					from adsynth.adsynth_templates.default_config import DEFAULT_CONFIGURATIONS
-					merged_params = DEFAULT_CONFIGURATIONS.copy()
+					merged_params = copy.deepcopy(DEFAULT_CONFIGURATIONS)
 					
 					# Deep update function
 					def deep_update(base, update):
@@ -600,13 +570,14 @@ class MainMenu(cmd.Cmd):
 				return
 			filename = f"{self.dbname}.json"
 		else:
-			if dataset_name.endswith('.json'):
+			if dataset_name.endswith(('.json', '.jsonl')):
 				filename = dataset_name
 			else:
 				filename = f"{dataset_name}.json"
 		
-		# Check if file exists in generated_datasets
-		file_path = f"{os.getcwd()}/generated_datasets/{filename}"
+		# A full path is used as it is. A name refers to the folder generated_datasets
+		file_path = os.path.join(os.getcwd(), "generated_datasets", filename)
+		filename = os.path.basename(file_path)
 		if not os.path.exists(file_path):
 			print(f"File not found: {file_path}")
 			return
@@ -669,13 +640,14 @@ class MainMenu(cmd.Cmd):
 			
 			# Import relationships
 			print("Importing relationships...")
+			label, start, end = edge_fields(file_path)
 			rel_query = f"""
 			CALL apoc.load.json('{file_url}') 
 			YIELD value
 			WITH value
 			WHERE value.type = "relationship"
-			MATCH (start {{id: value.start.id}}), (end {{id: value.end.id}})
-			CALL apoc.create.relationship(start, value.label, value.properties, end) 
+			MATCH (start {{id: {start}}}), (end {{id: {end}}})
+			CALL apoc.create.relationship(start, {label}, value.properties, end) 
 			YIELD rel
 			RETURN count(rel) as relCount
 			"""
@@ -728,7 +700,6 @@ class MainMenu(cmd.Cmd):
 		reset_DB()
 		
 		self.generate_data()
-		self.old_domain = self.domain
 
 
 	def do_generate_azure(self, args):
@@ -776,7 +747,7 @@ class MainMenu(cmd.Cmd):
 		# Utilising Microsoft documentation as a knowledge base, I migrated their codes into ADSynth built-in database.
 		
 		print("Creating the default domain groups")
-		create_default_groups(self.domain, self.base_sid, self.old_domain) # Ref: ADSimulator, DBCreator and Microsoft, https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/manage/understand-security-groups
+		create_default_groups(self.domain, self.base_sid) # Ref: ADSimulator, DBCreator and Microsoft, https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/manage/understand-security-groups
 		
 		print("Creating the admin groups")
 		create_admin_groups(self.domain, self.base_sid, nTiers)
@@ -863,7 +834,7 @@ class MainMenu(cmd.Cmd):
 
 		# Ref: ADSimulator and Microsoft, https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/manage/understand-security-groups
 		print("Assigning members to default groups")
-		generate_default_member_of(self.domain, self.base_sid, self.old_domain)
+		generate_default_member_of(self.domain, self.base_sid)
 
 		# Ref: ADSimulator and Microsoft, https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/plan/security-best-practices/appendix-b--privileged-accounts-and-groups-in-active-directory
 		print("Creating ACLs for default groups")
@@ -956,7 +927,7 @@ class MainMenu(cmd.Cmd):
 		# -------------------------------------------------------------
 		# Generate non-ACL Permissions
 		print("Generating non-ACL permissions")
-		create_control_management_permissions(self.domain, nTiers, False, self.parameters, convert_to_digraph)
+		create_control_management_permissions(self.domain, nTiers, False, self.parameters)
 		
 		print("Generating misconfigured non-ACL permissions on individuals")
 		create_misconfig_permissions_on_individuals(nTiers, ADMIN_USERS, ENABLED_USERS, self.level, self.parameters, len(enabled_users) + len(admin))
@@ -971,14 +942,14 @@ class MainMenu(cmd.Cmd):
 		# -------------------------------------------------------------
 		#  Generate ACL Permissions, including genericall, genericwrite, writeowner, ....
 		print("Creating ACLs permissions")
-		create_control_management_permissions(self.domain, nTiers, True, self.parameters, convert_to_digraph)
+		create_control_management_permissions(self.domain, nTiers, True, self.parameters)
 
 		# -------------------------------------------------------------
 		print("Adding Admin rights")
 		assign_administration_to_admin_principals(self.domain, nTiers, convert_to_digraph)
 		
 		print("Adding Local Admin rights")
-		assign_local_admin_rights(self.domain, nTiers, self.parameters, convert_to_digraph) 
+		assign_local_admin_rights(self.domain, nTiers, self.parameters)
 
 		
 		# -------------------------------------------------------------
@@ -989,6 +960,9 @@ class MainMenu(cmd.Cmd):
 		create_default_owns(self.domain, convert_to_digraph) # Ref: ADSimulator
 		create_default_write_dacl_owner(self.domain, nTiers, self.parameters, convert_to_digraph) # Ref: ADSimulator
 		create_default_GenericAll(self.domain, nTiers, self.parameters, convert_to_digraph) # Ref: ADSimulator
+
+		if convert_to_digraph:
+			extract_rights_on_ous()
 
 		
 		# -------------------------------------------------------------
@@ -1022,22 +996,7 @@ class MainMenu(cmd.Cmd):
 		# Format the date and time to include seconds
 		filename = current_datetime.strftime("%Y-%m-%d_%H-%M-%S-%f")[:-3]
 		
-		with open(f"generated_datasets/{filename}.json", "w") as f:
-			for obj in NODES:
-				obj["type"] = "node"
-				# Use json.dumps() to convert the object to a JSON string without square brackets
-				json_str = json.dumps(obj, separators=(',', ':'))
-				# Write the JSON string to the file with a newline character
-				f.write(json_str + '\n')
-
-		# Open the file in append mode
-		with open(f"generated_datasets/{filename}.json", 'a') as f:
-			for obj in EDGES:
-				# Use json.dumps() to convert the object to a JSON string without square brackets
-				obj["type"] = "relationship"  # Added this line for relationships
-				json_str = json.dumps(obj, separators=(',', ':'))
-				# Write the JSON string to the file with a newline character
-				f.write(json_str + '\n')
+		write_dataset(filename)
 		
 		self.dbname = filename
 		# ===============================================
@@ -1132,15 +1091,7 @@ class MainMenu(cmd.Cmd):
 		print("Exporting to JSON file")
 		current_datetime = datetime.now()
 		filename = current_datetime.strftime("%Y-%m-%d_%H-%M-%S-%f")[:-3]
-		with open(f"generated_datasets/{filename}.json", "w") as f:
-			for obj in NODES:
-				obj["type"] = "node"
-				json_str = json.dumps(obj, separators=(',', ':'))
-				f.write(json_str + '\n')
-		with open(f"generated_datasets/{filename}.json", 'a') as f:
-			for obj in EDGES:
-				json_str = json.dumps(obj, separators=(',', ':'))
-				f.write(json_str + '\n')
+		write_dataset(filename)
 		self.dbname = filename
 
 		# ===============================================
@@ -1177,12 +1128,6 @@ class MainMenu(cmd.Cmd):
 		self.generate_data_hybrid()
 
 
-	def get_node_index(self, identifier, id_type):
-		"""Helper function to get node index by identifier and type"""
-		if id_type in DATABASE_ID and identifier in DATABASE_ID[id_type]:
-			return DATABASE_ID[id_type][identifier]
-		return -1
-
 	def help_generate_hybrid_v2(self):
 		print("Generate a complete hybrid AD-Entra identity graph")
 		print("Includes: full on-prem AD + multi-tenant seam + NHI nodes")
@@ -1196,8 +1141,9 @@ class MainMenu(cmd.Cmd):
 		Phase 1: Generate on-prem AD for each domain (reuses existing generate_data())
 		Phase 2: Create Entra tenants with posture/orgType metadata
 		Phase 3: Create sync links — SyncIdentity + bridge infrastructure
-		Phase 4: Create non-human identities (SP, MI, AutomationAccount)
-		Phase 5: Create SYNCED_TO user mappings per link
+		Phase 4: Create SYNCED_TO user mappings per link
+		Phase 5: Create non-human identities (SP, MI, AutomationAccount), whose
+		         number depends on the number of users of each tenant
 		Phase 6: Validate invariants
 		Phase 7: Export
 		"""
@@ -1249,13 +1195,9 @@ class MainMenu(cmd.Cmd):
 		# Phase 2: Create Entra tenants
 		# --------------------------------------------------------
 		from adsynth.azure_ad_system.az_default_tenants import az_create_tenant
-		from adsynth.utils.parameters import get_int_param_value
 	
-		hybrid_cfg = self.parameters.get("hybrid", {})
-		n_tenants = hybrid_cfg.get("nTenants", 3)  # paper default T=3
-		posture_dist = hybrid_cfg.get("postureDistribution", {
-			"good": 40, "average": 40, "poor": 20
-		})
+		n_tenants = get_int_param_value("hybrid", "nTenants", self.parameters)  # paper default T=3
+		posture_dist = get_dict_param_value("hybrid", "postureDistribution", self.parameters)
 	
 		rng_tenant = random.Random(seed_val ^ 0x99)
 	
@@ -1314,12 +1256,31 @@ class MainMenu(cmd.Cmd):
 			print(f"  {lnk['domain_name']} -> {lnk['tenant_id'][:8]}... [{mode}]{extras}")
 	
 		# --------------------------------------------------------
-		# Phase 4: Non-human identities
+		# Phase 4: SYNCED_TO user mappings
 		# --------------------------------------------------------
-		print("\nPhase 4: Creating non-human identities")
+		print("\nPhase 4: Creating SYNCED_TO user mappings")
+		from adsynth.synthesizer.hybrid_seam import create_user_synced_to_edges
+	
+		rng_sync = random.Random(seed_val ^ 0xC0FFEE)
+		total_synced = 0
+		for lnk in links:
+			n = create_user_synced_to_edges(
+				lnk["domain_name"],
+				lnk["tenant_id"],
+				self.parameters,
+				rng_sync,
+			)
+			total_synced += n
+		print(f"  SYNCED_TO edges created: {total_synced}")
+	
+		# --------------------------------------------------------
+		# Phase 5: Non-human identities
+		# --------------------------------------------------------
+		print("\nPhase 5: Creating non-human identities")
 		from adsynth.synthesizer.nhi import create_non_humans
 	
-		# Count Entra users per tenant for N_generic formula
+		# Count Entra users per tenant for N_generic formula.
+		# The synced users of Phase 4 must exist at this point.
 		users_per_tenant = {}
 		for t in tenants:
 			count = sum(
@@ -1345,32 +1306,13 @@ class MainMenu(cmd.Cmd):
 		print(f"  AI Agent nodes: {len(nhi_result['ai_agents'])}")
 		print(f"  Cross-tenant pool: {len(nhi_result['cross_pool'])}")
 		print(f"  ORCHESTRATES edges: {nhi_result['orchestrates_edges']}")
-		print(f"  DELEGATES_TO edges: {nhi_result['delegates_to_edges']}")
 		print(f"  HAS_TOOL_ACCESS edges: {nhi_result['tool_access_edges']}")
-	
-		# --------------------------------------------------------
-		# Phase 5: SYNCED_TO user mappings
-		# --------------------------------------------------------
-		print("\nPhase 5: Creating SYNCED_TO user mappings")
-		from adsynth.synthesizer.hybrid_seam import create_user_synced_to_edges
-	
-		rng_sync = random.Random(seed_val ^ 0xC0FFEE)
-		total_synced = 0
-		for lnk in links:
-			n = create_user_synced_to_edges(
-				lnk["domain_name"],
-				lnk["tenant_id"],
-				self.parameters,
-				rng_sync,
-			)
-			total_synced += n
-		print(f"  SYNCED_TO edges created: {total_synced}")
-		# Now delegation edges can fire because AZUser nodes exist
+
 		from adsynth.synthesizer.nhi import create_delegation_edges
 		rng_deleg = random.Random(seed_val ^ 0xDE16)
 		deleg_edges = create_delegation_edges(nhi_result["sp_by_tenant"], rng_deleg)
-		print(f"  DELEGATES_TO edges created: {deleg_edges}")
-			
+		print(f"  DELEGATES_TO edges: {deleg_edges}")
+	
 		# --------------------------------------------------------
 		# Phase 6: Invariant validation
 		# --------------------------------------------------------
@@ -1378,7 +1320,7 @@ class MainMenu(cmd.Cmd):
 		from adsynth.hybrid_system.invariant_validators import (
 			validate_graph_invariants, print_validation_report
 		)
-		results = validate_graph_invariants()
+		results = validate_graph_invariants(NODES, EDGES)
 		print_validation_report(results)
 	
 		# --------------------------------------------------------
@@ -1408,19 +1350,7 @@ class MainMenu(cmd.Cmd):
 		current_datetime = datetime.now()
 		filename = "hybrid_v2_" + current_datetime.strftime("%Y-%m-%d_%H-%M-%S-%f")[:-3]
 	
-		os.makedirs("generated_datasets", exist_ok=True)
-	
-		with open(f"generated_datasets/{filename}.json", "w") as f:
-			for obj in NODES:
-				obj["type"] = "node"
-				json_str = json.dumps(obj, separators=(",", ":"))
-				f.write(json_str + "\n")
-	
-		with open(f"generated_datasets/{filename}.json", "a") as f:
-			for obj in EDGES:
-				obj["type"] = "relationship"
-				json_str = json.dumps(obj, separators=(",", ":"))
-				f.write(json_str + "\n")
+		write_dataset(filename)
 	
 		self.dbname = filename
 	
@@ -1428,34 +1358,6 @@ class MainMenu(cmd.Cmd):
 		print(f"\nHybrid v2 generation complete in {end_ - start_:.2f}s")
 		print(f"Output: generated_datasets/{filename}.json")
 	
-	def edge_operation(self, source_idx, target_idx, edge_type, prop_names=None, prop_values=None):
-		"""Helper function to create edges with properties"""
-		if source_idx == -1 or target_idx == -1:
-			return
-			
-		edge = {
-			"id": str(len(EDGES)),
-			"type": "relationship",
-			"label": edge_type,
-			"start": {"id": str(source_idx)},
-			"end": {"id": str(target_idx)},
-			"properties": {}
-		}
-		
-		if prop_names and prop_values and len(prop_names) == len(prop_values):
-			for name, value in zip(prop_names, prop_values):
-				edge["properties"][name] = value
-		
-		EDGES.append(edge)
-		
-		# Update dict_edges for tracking
-		edge_key = f"{source_idx}-{target_idx}-{edge_type}"
-		if edge_key not in dict_edges:
-			dict_edges[edge_key] = 1
-
-	# Additionally, you need to modify the generate_data_hybrid method slightly:
-	# Replace the Azure tenant creation section with this:
-
 	def generate_data_hybrid(self):
 		"""Generate a comprehensive hybrid environment with both on-premises and Azure components"""
 		start_ = timer()
@@ -1489,7 +1391,7 @@ class MainMenu(cmd.Cmd):
 		create_ad_skeleton(self.domain, self.base_sid, self.parameters, nTiers)
 		
 		# Create comprehensive on-premises structure
-		create_default_groups(self.domain, self.base_sid, self.old_domain)
+		create_default_groups(self.domain, self.base_sid)
 		create_admin_groups(self.domain, self.base_sid, nTiers)
 		
 		# Create GPOs and OUs
@@ -1528,7 +1430,7 @@ class MainMenu(cmd.Cmd):
 		
 		create_default_users_acls(self.domain, self.base_sid)
 		create_adminstrator_memberships(self.domain)
-		generate_default_member_of(self.domain, self.base_sid, self.old_domain)
+		generate_default_member_of(self.domain, self.base_sid)
 		create_default_groups_acls(self.domain, self.base_sid)
 		
 		# Generate regular users
@@ -1585,25 +1487,9 @@ class MainMenu(cmd.Cmd):
 		
 		print("=== PHASE 2: Generating Comprehensive Azure Active Directory ===")
 		
-		# Create Azure tenant - FIXED VERSION
+		# Create Azure tenant
 		print(f"Creating Azure tenant for domain - {self.domain}")
-		tenant_id = str(uuid.uuid4()).upper()
-		tenant_node = {
-			"id": str(len(NODES)),
-			"labels": ["AZTenant"],
-			"properties": {
-				"name": self.domain,
-				"objectid": tenant_id,
-				"displayName": self.domain,
-				"tenantid": tenant_id
-			}
-		}
-		
-		# Add tenant to database manually to ensure it's tracked
-		tenant_idx = len(NODES)
-		NODES.append(tenant_node)
-		NODE_GROUPS["AZTenant"].append(tenant_idx)
-		DATABASE_ID["objectid"][tenant_id] = tenant_idx
+		tenant_id = az_create_tenant(self.domain)
 		
 		# Create comprehensive Azure infrastructure
 		print("Creating Azure subscriptions")
@@ -1639,51 +1525,26 @@ class MainMenu(cmd.Cmd):
 		cloud_only_users = self.create_cloud_only_azure_users(tenant_id, roles)
 		all_azure_users = azure_users + cloud_only_users
 		
-		# Replace the Phase 4 section in your generate_data_hybrid method with this:
-
 		print("=== PHASE 4: Creating Azure Relationships ===")
-
-		# Convert user indices to object IDs for Azure functions
-		azure_user_ids = []
-		for user_idx in all_azure_users:
-			if user_idx < len(NODES):
-				node = NODES[user_idx]
-				if "objectid" in node["properties"]:
-					azure_user_ids.append(node["properties"]["objectid"])
 
 		# Assign group memberships
 		print("Assigning Azure group memberships")
-		if azure_groups and azure_user_ids:
-			try:
-				az_assign_group_memberships(azure_groups, azure_user_ids, self.parameters)
-			except Exception as e:
-				print(f"Warning: Error in group membership assignment: {e}")
-				print("Continuing with hybrid generation...")
+		az_assign_group_memberships(azure_groups, all_azure_users, self.parameters)
 
 		# Assign roles
 		print("Assigning Azure roles")
-		if roles and azure_user_ids:
-			try:
-				az_assign_roles(azure_user_ids, azure_groups, service_principals, roles, 
-							tenant_id, subscriptions, self.parameters)
-			except Exception as e:
-				print(f"Warning: Error in role assignment: {e}")
-				print("Continuing with hybrid generation...")
+		az_assign_roles(all_azure_users, azure_groups, service_principals, roles, 
+					tenant_id, subscriptions, self.parameters)
 
 		# Generate Azure permissions
 		print("Generating Azure permissions")
-		if azure_user_ids:
-			try:
-				az_create_permissions(azure_user_ids, azure_groups, service_principals, 
-									key_vaults, vms, self.parameters)
-			except Exception as e:
-				print(f"Warning: Error in permission creation: {e}")
-				print("Continuing with hybrid generation...")
+		az_create_permissions(all_azure_users, azure_groups, service_principals, 
+							key_vaults, vms, self.parameters)
 		
 		print("=== PHASE 5: Creating Sync Relationships ===")
 		
 		# Create sync relationships between on-premises and Azure
-		self.create_sync_relationships(onprem_users[:len(azure_users)], azure_users)
+		self.create_sync_relationships()
 		
 		# Add hybrid-specific relationships
 		self.create_comprehensive_hybrid_relationships(onprem_users, all_azure_users, azure_groups, 
@@ -1694,7 +1555,7 @@ class MainMenu(cmd.Cmd):
 		# Complete on-premises permissions and ACLs
 		convert_to_digraph = get_single_int_param_value("convert_to_directed_graphs", self.parameters)
 		
-		create_control_management_permissions(self.domain, nTiers, False, self.parameters, convert_to_digraph)
+		create_control_management_permissions(self.domain, nTiers, False, self.parameters)
 		create_misconfig_permissions_on_individuals(nTiers, ADMIN_USERS, ENABLED_USERS, 
 												self.level, self.parameters, len(enabled_users) + len(admin))
 		
@@ -1704,9 +1565,9 @@ class MainMenu(cmd.Cmd):
 		create_misconfig_group_nesting(self.domain, nTiers, self.level, self.parameters, num_regular_groups)
 		
 		# Create ACL permissions
-		create_control_management_permissions(self.domain, nTiers, True, self.parameters, convert_to_digraph)
+		create_control_management_permissions(self.domain, nTiers, True, self.parameters)
 		assign_administration_to_admin_principals(self.domain, nTiers, convert_to_digraph)
-		assign_local_admin_rights(self.domain, nTiers, self.parameters, convert_to_digraph)
+		assign_local_admin_rights(self.domain, nTiers, self.parameters)
 		
 		# Default ACLs
 		create_default_AllExtendedRights(self.domain, nTiers, convert_to_digraph)
@@ -1714,6 +1575,9 @@ class MainMenu(cmd.Cmd):
 		create_default_owns(self.domain, convert_to_digraph)
 		create_default_write_dacl_owner(self.domain, nTiers, self.parameters, convert_to_digraph)
 		create_default_GenericAll(self.domain, nTiers, self.parameters, convert_to_digraph)
+
+		if convert_to_digraph:
+			extract_rights_on_ous()
 		
 		# Kerberoastable users
 		create_kerberoastable_users(nTiers, self.parameters)
@@ -1724,17 +1588,7 @@ class MainMenu(cmd.Cmd):
 		current_datetime = datetime.now()
 		filename = f"hybrid_{current_datetime.strftime('%Y-%m-%d_%H-%M-%S-%f')[:-3]}"
 		
-		with open(f"generated_datasets/{filename}.json", "w") as f:
-			for obj in NODES:
-				obj["type"] = "node"
-				json_str = json.dumps(obj, separators=(',', ':'))
-				f.write(json_str + '\n')
-		
-		with open(f"generated_datasets/{filename}.json", 'a') as f:
-			for obj in EDGES:
-				obj["type"] = "relationship"
-				json_str = json.dumps(obj, separators=(',', ':'))
-				f.write(json_str + '\n')
+		write_dataset(filename)
 		
 		self.dbname = filename
 		
@@ -1767,13 +1621,14 @@ class MainMenu(cmd.Cmd):
 		print(f"\n--- Environment Breakdown ---")
 		print(f"On-premises objects: {onprem_count}")
 		print(f"Azure objects: {azure_count}")
-		print(f"Sync ratio: {len(SYNC_RELATIONSHIPS)}/{len(onprem_users)} ({round(len(SYNC_RELATIONSHIPS)/len(onprem_users)*100, 1)}%)")
+		sync_ratio = len(SYNC_RELATIONSHIPS) / len(onprem_users) if onprem_users else 0
+		print(f"Sync ratio: {len(SYNC_RELATIONSHIPS)}/{len(onprem_users)} ({round(sync_ratio * 100, 1)}%)")
 		
 		end_ = timer()
 		print(f"\nHybrid environment generation completed in {end_ - start_:.2f} seconds")
 
 	def create_synced_azure_users(self, onprem_users, tenant_id, roles):
-		"""Create Azure users that are synced from on-premises"""
+		"""Create Azure users that are synced from on-premises, and return their object IDs"""
 		# Sync 70% of on-premises users to Azure (configurable)
 		sync_percentage = 70
 		num_synced = int(len(onprem_users) * sync_percentage / 100)
@@ -1785,11 +1640,7 @@ class MainMenu(cmd.Cmd):
 		
 		for onprem_user in synced_onprem_users:
 			# Extract user info from on-premises user
-			onprem_node_idx = self.get_node_index(onprem_user + "_User", "name")
-			if onprem_node_idx == -1:
-				continue
-				
-			onprem_node = NODES[onprem_node_idx]
+			onprem_node = NODES[get_node_index(onprem_user + "_User", "name")]
 			
 			# Create corresponding Azure user
 			azure_user_id = str(uuid.uuid4()).upper()
@@ -1799,51 +1650,29 @@ class MainMenu(cmd.Cmd):
 			base_name = onprem_user.split("@")[0] if "@" in onprem_user else onprem_user
 			upn = f"{base_name.lower()}@{self.domain.lower()}"
 			
-			# Create Azure user node manually - FIXED to match expected format
-			azure_node = {
-				"id": str(len(NODES)),
-				"labels": ["AZUser"],
-				"properties": {
-					"name": display_name,  # This is what az_assign_roles looks for
-					"userPrincipalName": upn,
-					"objectid": azure_user_id,
-					"tenantid": tenant_id,
-					"enabled": onprem_node["properties"].get("enabled", True),
-					"displayName": display_name,
-					"syncedFromOnPremises": True,
-					"onPremisesUserPrincipalName": onprem_user
-				}
-			}
-			
-			# Add to NODES and update tracking
-			azure_node_idx = len(NODES)
-			NODES.append(azure_node)
-			NODE_GROUPS["AZUser"].append(azure_node_idx)
-			DATABASE_ID["objectid"][azure_user_id] = azure_node_idx
-			
-			# Create tenant relationship - check if tenant exists first
-			tenant_idx = self.get_node_index(tenant_id, "objectid")
-			if tenant_idx != -1:
-				self.edge_operation(tenant_idx, azure_node_idx, "AZContains")
-			else:
-				print(f"Warning: Tenant {tenant_id} not found, skipping tenant relationship")
-			
-			# IMPORTANT: Store the node INDEX, not the ID for compatibility with Azure functions
-			azure_users.append(azure_node_idx)
+			az_create_node("AZUser", azure_user_id, tenant_id, {
+				"name": display_name,
+				"userPrincipalName": upn,
+				"tenantid": tenant_id,
+				"enabled": onprem_node["properties"].get("enabled", True),
+				"displayName": display_name,
+				"syncedFromOnPremises": True,
+				"onPremisesUserPrincipalName": onprem_user
+			})
+			azure_users.append(azure_user_id)
 			
 			# Store sync relationship using the original user identifier
 			SYNC_RELATIONSHIPS[onprem_user] = azure_user_id
 			HYBRID_OBJECTS[onprem_user] = {
 				"onprem_id": onprem_user,
 				"azure_id": azure_user_id,
-				"azure_idx": azure_node_idx,
 				"type": "User"
 			}
 		
 		return azure_users
 
 	def create_cloud_only_azure_users(self, tenant_id, roles):
-		"""Create Azure-only users that don't exist on-premises"""
+		"""Create Azure-only users that don't exist on-premises, and return their object IDs"""
 		# Create some cloud-only users (contractors, external partners, etc.)
 		cloud_user_count = max(10, int(get_int_param_value("User", "nUsers", self.parameters) * 0.15))
 		cloud_users = []
@@ -1858,289 +1687,136 @@ class MainMenu(cmd.Cmd):
 			
 			user_id = str(uuid.uuid4()).upper()
 			
-			# FIXED to match expected format
-			user_node = {
-				"id": str(len(NODES)),
-				"labels": ["AZUser"],
-				"properties": {
-					"name": display_name,  # This is what az_assign_roles looks for
-					"userPrincipalName": upn,
-					"objectid": user_id,
-					"tenantid": tenant_id,
-					"enabled": random.choice([True, True, True, False]),  # 75% enabled
-					"displayName": display_name,
-					"syncedFromOnPremises": False,
-					"userType": random.choice(["Member", "Guest"]),
-					"accountType": "Cloud-Only"
-				}
-			}
-			
-			user_idx = len(NODES)
-			NODES.append(user_node)
-			NODE_GROUPS["AZUser"].append(user_idx)
-			DATABASE_ID["objectid"][user_id] = user_idx
-			
-			# Create tenant relationship
-			tenant_idx = self.get_node_index(tenant_id, "objectid")
-			if tenant_idx != -1:
-				self.edge_operation(tenant_idx, user_idx, "AZContains")
-			
-			# IMPORTANT: Store the node INDEX, not the ID for compatibility with Azure functions
-			cloud_users.append(user_idx)
+			az_create_node("AZUser", user_id, tenant_id, {
+				"name": display_name,
+				"userPrincipalName": upn,
+				"tenantid": tenant_id,
+				"enabled": random.choice([True, True, True, False]),  # 75% enabled
+				"displayName": display_name,
+				"syncedFromOnPremises": False,
+				"userType": random.choice(["Member", "Guest"]),
+				"accountType": "Cloud-Only"
+			})
+			cloud_users.append(user_id)
 			CLOUD_ONLY_OBJECTS[user_id] = {
 				"type": "User", 
-				"created_in": "Azure",
-				"azure_idx": user_idx
+				"created_in": "Azure"
 			}
 		
 		return cloud_users
 
-	def create_sync_relationships(self, onprem_users, azure_user_indices):
-		"""Create explicit sync relationships between on-premises and Azure objects"""
+	def create_sync_relationships(self):
+		"""Create explicit sync relationships between on-premises users and their Azure copies"""
 		print("Creating sync relationships between on-premises and Azure")
 		
-		synced_count = 0
-		for onprem_user in onprem_users:
-			if onprem_user in SYNC_RELATIONSHIPS:
-				azure_user_id = SYNC_RELATIONSHIPS[onprem_user]
-				
-				# Find the actual node indices
-				onprem_idx = self.get_node_index(onprem_user + "_User", "name")
-				azure_idx = self.get_node_index(azure_user_id, "objectid")
-				
-				if onprem_idx != -1 and azure_idx != -1:
-					# Create bidirectional sync relationship using edge_operation
-					self.edge_operation(onprem_idx, azure_idx, "SyncedTo", 
-								["syncType", "syncDirection"], 
-								["AADConnect", "OnPremToAzure"])
-					
-					self.edge_operation(azure_idx, onprem_idx, "SyncedFrom", 
-								["syncType", "syncDirection"], 
-								["AADConnect", "AzureToOnPrem"])
-					synced_count += 1
+		for onprem_user, azure_user_id in SYNC_RELATIONSHIPS.items():
+			onprem_idx = get_node_index(onprem_user + "_User", "name")
+			azure_idx = get_node_index(azure_user_id, "objectid")
+			
+			# Create bidirectional sync relationship
+			edge_operation(onprem_idx, azure_idx, "SyncedTo", 
+						["syncType", "syncDirection"], 
+						["AADConnect", "OnPremToAzure"])
+			
+			edge_operation(azure_idx, onprem_idx, "SyncedFrom", 
+						["syncType", "syncDirection"], 
+						["AADConnect", "AzureToOnPrem"])
 		
-		print(f"Created {synced_count} sync relationships")
+		print(f"Created {len(SYNC_RELATIONSHIPS)} sync relationships")
 
-	def create_comprehensive_hybrid_relationships(self, onprem_users, azure_user_indices, azure_groups, 
+	def create_comprehensive_hybrid_relationships(self, onprem_users, azure_users, azure_groups, 
 											 service_principals, key_vaults, vms):
 		"""Create comprehensive hybrid-specific relationships and cross-environment permissions"""
 		print("Creating comprehensive hybrid relationships")
 		
-		if not azure_user_indices:
-			print("No Azure users available, skipping hybrid relationships")
-			return
-		
-		# Convert indices back to object IDs for some operations
-		azure_user_ids = []
-		for idx in azure_user_indices:
-			if idx < len(NODES):
-				node = NODES[idx]
-				if "objectid" in node["properties"]:
-					azure_user_ids.append(node["properties"]["objectid"])
+		# A failed lookup stops the program, so that no edge is left out without a message.
+		# COMPUTERS and SECURITY_GROUPS hold plain names, and the lookup by name needs the type as a suffix.
 		
 		# 1. Azure users managing on-premises resources
-		num_hybrid_admins = min(8, len(azure_user_indices))
-		if num_hybrid_admins > 0:
-			hybrid_admin_indices = random.sample(azure_user_indices, num_hybrid_admins)
+		num_hybrid_admins = min(8, len(azure_users))
+		for admin_id in random.sample(azure_users, num_hybrid_admins):
+			admin_idx = get_node_index(admin_id, "objectid")
 			
-			for admin_idx in hybrid_admin_indices:
-				if admin_idx >= len(NODES):
-					continue
-					
-				# Azure admin can reset on-premises user passwords
-				if onprem_users:
-					target_onprem = random.choice(onprem_users)
-					target_idx = self.get_node_index(target_onprem + "_User", "name")
-					if target_idx != -1:
-						self.edge_operation(admin_idx, target_idx, "ForceChangePassword",
-									["isHybridPermission", "grantedVia"],
-									[True, "Azure AD Privileged Identity Management"])
-				
-				# Azure admin can manage on-premises computers
-				if COMPUTERS:
-					target_computer = random.choice(COMPUTERS)
-					comp_idx = self.get_node_index(target_computer, "name")
-					if comp_idx != -1:
-						self.edge_operation(admin_idx, comp_idx, "AdminTo",
-									["isHybridPermission", "grantedVia"],
-									[True, "Azure Arc"])
+			# Azure admin can reset on-premises user passwords
+			if onprem_users:
+				target_onprem = random.choice(onprem_users)
+				target_idx = get_node_index(target_onprem + "_User", "name")
+				edge_operation(admin_idx, target_idx, "ForceChangePassword",
+							["isHybridPermission", "grantedVia"],
+							[True, "Azure AD Privileged Identity Management"])
+			
+			# Azure admin can manage on-premises computers
+			if COMPUTERS:
+				target_computer = random.choice(COMPUTERS)
+				comp_idx = get_node_index(target_computer + "_Computer", "name")
+				edge_operation(admin_idx, comp_idx, "AdminTo",
+							["isHybridPermission", "grantedVia"],
+							[True, "Azure Arc"])
 		
 		# 2. Service principals accessing on-premises resources
-		if service_principals:
-			num_sp_onprem_access = min(3, len(service_principals))
-			sp_with_onprem_access = random.sample(service_principals, num_sp_onprem_access)
+		num_sp_onprem_access = min(3, len(service_principals))
+		for sp_id in random.sample(service_principals, num_sp_onprem_access):
+			sp_idx = get_node_index(sp_id, "objectid")
 			
-			for sp_id in sp_with_onprem_access:
-				sp_idx = self.get_node_index(sp_id, "objectid")
-				if sp_idx == -1:
-					continue
-					
-				# Service principal can read from on-premises
-				if ENABLED_USERS:
-					target_user = random.choice(ENABLED_USERS)
-					user_idx = self.get_node_index(target_user + "_User", "name")
-					if user_idx != -1:
-						self.edge_operation(sp_idx, user_idx, "ReadLAPSPassword",
-									["isHybridPermission", "grantedVia"],
-									[True, "Hybrid Identity"])
+			# Service principal can read the LAPS password of an on-premises computer
+			if COMPUTERS:
+				target_computer = random.choice(COMPUTERS)
+				comp_idx = get_node_index(target_computer + "_Computer", "name")
+				edge_operation(sp_idx, comp_idx, "ReadLAPSPassword",
+							["isHybridPermission", "grantedVia"],
+							[True, "Hybrid Identity"])
 		
 		# 3. On-premises users with Azure permissions
 		num_onprem_azure_access = min(15, len(onprem_users))
-		if num_onprem_azure_access > 0:
-			onprem_azure_users = random.sample(onprem_users, num_onprem_azure_access)
-			
-			for onprem_user in onprem_azure_users:
-				if onprem_user in SYNC_RELATIONSHIPS:
-					azure_counterpart_id = SYNC_RELATIONSHIPS[onprem_user]
-					azure_idx = self.get_node_index(azure_counterpart_id, "objectid")
-					if azure_idx == -1:
-						continue
-					
-					# Azure group membership
-					if azure_groups:
-						target_group = random.choice(azure_groups)
-						group_idx = self.get_node_index(target_group, "objectid")
-						if group_idx != -1:
-							self.edge_operation(azure_idx, group_idx, "AZMemberOf",
-										["grantedViaSync"], [True])
-					
-					# Azure resource permissions
-					if key_vaults and random.random() < 0.3:  # 30% chance
-						target_kv = random.choice(key_vaults)
-						kv_idx = self.get_node_index(target_kv, "objectid")
-						if kv_idx != -1:
-							self.edge_operation(azure_idx, kv_idx, "AZKeyVaultContributor",
-										["grantedViaSync", "source"], 
-										[True, "On-premises group membership"])
-					
-					if vms and random.random() < 0.2:  # 20% chance
-						target_vm = random.choice(vms)
-						vm_idx = self.get_node_index(target_vm, "objectid")
-						if vm_idx != -1:
-							self.edge_operation(azure_idx, vm_idx, "AZVMContributor",
-										["grantedViaSync", "source"],
-										[True, "On-premises admin rights"])
-		
-		# 4. Cross-environment group relationships - FIXED
-		if azure_groups:
-			# Get all on-premises security groups (flatten SECURITY_GROUPS if it contains lists)
-			onprem_security_groups = []
-			try:
-				# SECURITY_GROUPS might be a list of lists or a simple list
-				if SECURITY_GROUPS:
-					if isinstance(SECURITY_GROUPS[0], list):
-						# If it's a list of lists, flatten it
-						for group_list in SECURITY_GROUPS:
-							onprem_security_groups.extend(group_list)
-					else:
-						# If it's a simple list, use it directly
-						onprem_security_groups = SECURITY_GROUPS
-			except (IndexError, TypeError):
-				# If SECURITY_GROUPS is empty or malformed, skip this section
-				print("Warning: SECURITY_GROUPS is empty or malformed, skipping group correspondence")
-				onprem_security_groups = []
-			
-			if onprem_security_groups:
-				# Some Azure groups correspond to on-premises groups
-				num_corresponding_groups = min(len(azure_groups), len(onprem_security_groups), 5)
+		for onprem_user in random.sample(onprem_users, num_onprem_azure_access):
+			if onprem_user in SYNC_RELATIONSHIPS:
+				azure_idx = get_node_index(SYNC_RELATIONSHIPS[onprem_user], "objectid")
 				
-				for i in range(num_corresponding_groups):
-					if i < len(azure_groups) and i < len(onprem_security_groups):
-						azure_group_id = azure_groups[i]
-						onprem_group = onprem_security_groups[i]
-						
-						# Ensure onprem_group is a string, not a list
-						if isinstance(onprem_group, (list, tuple)):
-							if onprem_group:  # If the list is not empty
-								onprem_group = onprem_group[0]  # Take the first element
-							else:
-								continue  # Skip empty lists
-						
-						azure_group_idx = self.get_node_index(azure_group_id, "objectid")
-						onprem_group_idx = self.get_node_index(onprem_group, "name")
-						
-						if azure_group_idx != -1 and onprem_group_idx != -1:
-							# Create correspondence relationship
-							self.edge_operation(onprem_group_idx, azure_group_idx, "SyncedTo",
-										["syncType", "groupCorrespondence"],
-										["AADConnect", True])
-							self.edge_operation(azure_group_idx, onprem_group_idx, "SyncedFrom",
-										["syncType", "groupCorrespondence"],
-										["AADConnect", True])
+				# Azure group membership
+				if azure_groups:
+					target_group = random.choice(azure_groups)
+					edge_operation(azure_idx, get_node_index(target_group, "objectid"), "AZMemberOf",
+								["grantedViaSync"], [True])
+				
+				# Azure resource permissions
+				if key_vaults and random.random() < 0.3:  # 30% chance
+					target_kv = random.choice(key_vaults)
+					edge_operation(azure_idx, get_node_index(target_kv, "objectid"), "AZKeyVaultContributor",
+								["grantedViaSync", "source"], 
+								[True, "On-premises group membership"])
+				
+				if vms and random.random() < 0.2:  # 20% chance
+					target_vm = random.choice(vms)
+					edge_operation(azure_idx, get_node_index(target_vm, "objectid"), "AZVMContributor",
+								["grantedViaSync", "source"],
+								[True, "On-premises admin rights"])
+		
+		# 4. Some Azure groups correspond to on-premises security groups
+		# The default groups of a tenant exist only in the cloud, so we leave them out
+		default_names = [group["name"] for group in DEFAULT_GROUPS]
+		custom_azure_groups = [group for group in azure_groups if az_get_name(group) not in default_names]
+		onprem_security_groups = [group for tier_groups in SECURITY_GROUPS for group in tier_groups]
+		
+		for azure_group_id, onprem_group in list(zip(custom_azure_groups, onprem_security_groups))[:5]:
+			azure_group_idx = get_node_index(azure_group_id, "objectid")
+			onprem_group_idx = get_node_index(onprem_group + "_Group", "name")
+			edge_operation(onprem_group_idx, azure_group_idx, "SyncedTo",
+						["syncType", "groupCorrespondence"],
+						["AADConnect", True])
+			edge_operation(azure_group_idx, onprem_group_idx, "SyncedFrom",
+						["syncType", "groupCorrespondence"],
+						["AADConnect", True])
 		
 		# 5. Conditional Access and Intune relationships
-		if vms and COMPUTERS:
+		if vms:
 			# Some on-premises computers are Azure AD joined or hybrid joined
-			num_hybrid_joined = min(len(COMPUTERS), int(len(COMPUTERS) * 0.4))  # 40% hybrid joined
-			hybrid_joined_computers = random.sample(COMPUTERS, num_hybrid_joined)
-			
-			for computer in hybrid_joined_computers:
-				comp_idx = self.get_node_index(computer, "name")
-				if comp_idx == -1:
-					continue
-					
+			num_hybrid_joined = int(len(COMPUTERS) * 0.4)  # 40% hybrid joined
+			for computer in random.sample(COMPUTERS, num_hybrid_joined):
 				# Computer has relationship to Azure
-				if vms:
-					target_vm = random.choice(vms)
-					vm_idx = self.get_node_index(target_vm, "objectid")
-					if vm_idx != -1:
-						self.edge_operation(comp_idx, vm_idx, "AzureADJoined",
-									["joinType", "managedBy"],
-									["Hybrid", "Intune"])
+				comp_idx = get_node_index(computer + "_Computer", "name")
+				vm_idx = get_node_index(random.choice(vms), "objectid")
+				edge_operation(comp_idx, vm_idx, "AzureADJoined",
+							["joinType", "managedBy"],
+							["Hybrid", "Intune"])
 
-		print(f"Created hybrid relationships: {len(azure_user_indices)} Azure users, {len(onprem_users)} on-premises users")
-	def generate_data_hybrid_phase4_fixed(self, all_azure_users, azure_groups, service_principals, roles, tenant_id, subscriptions, key_vaults, vms):
-		"""Fixed Phase 4: Creating Azure Relationships"""
-		print("=== PHASE 4: Creating Azure Relationships ===")
-		
-		# Assign group memberships - use indices directly
-		print("Assigning Azure group memberships")
-		if azure_groups and all_azure_users:
-			# Convert user indices to the format expected by az_assign_group_memberships
-			# The Azure functions expect user IDs, not indices
-			azure_user_ids = []
-			for user_idx in all_azure_users:
-				if user_idx < len(NODES):
-					node = NODES[user_idx]
-					if "objectid" in node["properties"]:
-						azure_user_ids.append(node["properties"]["objectid"])
-			
-			if azure_user_ids:
-				az_assign_group_memberships(azure_groups, azure_user_ids, self.parameters)
-		
-		# Assign roles - use indices directly
-		print("Assigning Azure roles")
-		if roles and all_azure_users:
-			# Convert user indices to the format expected by az_assign_roles
-			azure_user_ids = []
-			for user_idx in all_azure_users:
-				if user_idx < len(NODES):
-					node = NODES[user_idx]
-					if "objectid" in node["properties"]:
-						azure_user_ids.append(node["properties"]["objectid"])
-			
-			if azure_user_ids:
-				try:
-					az_assign_roles(azure_user_ids, azure_groups, service_principals, roles, 
-								tenant_id, subscriptions, self.parameters)
-				except Exception as e:
-					print(f"Warning: Error in role assignment: {e}")
-					print("Continuing with hybrid generation...")
-		
-		# Generate Azure permissions
-		print("Generating Azure permissions")
-		if all_azure_users:
-			azure_user_ids = []
-			for user_idx in all_azure_users:
-				if user_idx < len(NODES):
-					node = NODES[user_idx]
-					if "objectid" in node["properties"]:
-						azure_user_ids.append(node["properties"]["objectid"])
-			
-			if azure_user_ids:
-				try:
-					az_create_permissions(azure_user_ids, azure_groups, service_principals, 
-										key_vaults, vms, self.parameters)
-				except Exception as e:
-					print(f"Warning: Error in permission creation: {e}")
-					print("Continuing with hybrid generation...")
+		print(f"Created hybrid relationships: {len(azure_users)} Azure users, {len(onprem_users)} on-premises users")

@@ -1,225 +1,358 @@
 """
-bloodhound_exporter.py — Export graph to BloodHound CE OpenGraph format
-========================================================================
-Reads HYBRID_NODES and HYBRID_EDGES from export_writer and produces a
-zip file that BloodHound Community Edition can ingest via its
-"Upload Files" button.
+bloodhound_exporter.py — Export a graph to BloodHound CE (OpenGraph format)
+===========================================================================
+Reads a graph from run.py or from an interactive command and writes a zip
+file for the "Upload Files" button of BloodHound Community Edition 8.0 or
+later. The zip file has one JSON file in the OpenGraph format:
 
-BloodHound CE OpenGraph ingestion format (version 5):
-  - One JSON file per entity type inside a zip
-  - Each file:  {"data": [...], "meta": {"type": ..., "count": ..., "version": 5}}
-  - Nodes use "ObjectIdentifier" as the primary key
-  - Edges are embedded as arrays inside the SOURCE node record
-    e.g. node["Members"] = [{"ObjectIdentifier": "...", "IsInherited": false}]
+  {"metadata": {"source_kind": "ADSynth"},
+   "graph": {"nodes": [{"id", "kinds", "properties"}, ...],
+             "edges": [{"start", "end", "kind", "properties"}, ...]}}
 
-Node type mapping (your label -> BloodHound type string):
-  ADDomain        -> "domains"
-  Tenant          -> "aztenants"
-  User  (AD)      -> "users"
-  User  (Entra)   -> "azusers"
-  Group           -> "groups"
-  AzureADGroup    -> "azgroups"
-  ServicePrincipal-> "azserviceprincipals"
-  ManagedIdentity -> "azmanaged"        (custom, BH will show as generic)
-  AutomationAccount -> "computers"      (closest native BH type for on-prem)
-  SyncIdentity    -> "azserviceprincipals"  (closest cloud principal type)
-  Computer        -> "computers"
-  Server          -> "computers"
+  https://bloodhound.specterops.io/opengraph/developer/graph-data
 
-Edge type mapping (your relType -> BloodHound relationship):
-  MEMBER_OF       -> embedded in source node as "Members" array
-  CLOUD_MEMBER_OF -> embedded as "Members" array in AzureADGroup
-  SYNCED_TO       -> "AZContains" (closest hybrid seam edge BH understands)
-  DOMAIN_TRUSTS   -> embedded as "Trusts" array in domain node
-  ADMIN_TO        -> embedded as "LocalAdmins" in target computer
-  All others      -> written as generic edges in "rels" file
+Kinds:
+  An object of AD or Entra ID has the built-in kind of BloodHound (User,
+  Group, AZUser ...), because path finding needs it. An object or an edge
+  without a counterpart in BloodHound (SyncIdentity, SYNC_LINK ...) has its
+  ADSynth type with the prefix ADSynth_. These edges appear in Cypher
+  searches, but path finding does not follow them.
+
+Edges that BloodHound computes itself:
+  After an upload, BloodHound deletes the edges of these kinds and computes
+  them again from other data, so we export the other data instead:
+
+  AdminTo, CanRDP, ExecuteDCOM, CanPSRemote
+      Membership in a local group of the computer. A right on an OU or a
+      group becomes a right on every computer in it.
+  Owns, WriteOwner
+      The edges OwnsRaw and WriteOwnerRaw.
+  SyncedTo, SyncedFrom, SYNCED_TO between users
+      The properties onpremsyncenabled and onpremid of the Entra ID user.
+  AZAddMembers, AZAddSecret, AZResetPassword
+      BloodHound derives them from roles only, so they have the prefix ADSynth_.
 
 Usage:
-  # After running generate_graph():
-  from bloodhound_exporter import export_bloodhound
-  export_bloodhound("./generated_datasets/myrun", "myrun")
-
-  # Or run standalone (reads graph.jsonl produced by run.py):
-  python bloodhound_exporter.py --jsonl ./generated_datasets/myrun/graph.jsonl
+  python bloodhound_exporter.py --jsonl generated_datasets/myrun/graph.jsonl --run-id myrun
 """
 
+import argparse
 import json
 import os
-import sys
 import zipfile
-import argparse
-from collections import defaultdict
-from typing import Any, Dict, List, Optional
+from collections import Counter, defaultdict
+from typing import Any, Dict, List, Optional, Tuple
+
+SOURCE_KIND = "ADSynth"
+CUSTOM_PREFIX = "ADSynth_"
+
+# ADSynth type -> kinds in BloodHound. The second kind is Base for an object of
+# AD and AZBase for an object of Entra ID.
+NODE_KINDS: Dict[str, Tuple[str, ...]] = {
+    "ADDomain":           ("Domain", "Base"),
+    "Domain":             ("Domain", "Base"),
+    "User":               ("User", "Base"),
+    "Group":              ("Group", "Base"),
+    "OU":                 ("OU", "Base"),
+    "GPO":                ("GPO", "Base"),
+    "Container":          ("Container", "Base"),
+    "Computer":           ("Computer", "Base"),
+    "Server":             ("Computer", "Base"),
+    "ConnectorHost":      ("Computer", "Base"),
+    "PTAAgentHost":       ("Computer", "Base"),
+    "ADFSServer":         ("Computer", "Base"),
+    "Tenant":             ("AZTenant", "AZBase"),
+    "AZTenant":           ("AZTenant", "AZBase"),
+    "AZUser":             ("AZUser", "AZBase"),
+    "AzureADGroup":       ("AZGroup", "AZBase"),
+    "AZGroup":            ("AZGroup", "AZBase"),
+    "AzureADRole":        ("AZRole", "AZBase"),
+    "AZRole":             ("AZRole", "AZBase"),
+    "ServicePrincipal":   ("AZServicePrincipal", "AZBase"),
+    "AZServicePrincipal": ("AZServicePrincipal", "AZBase"),
+    "ManagedIdentity":    ("AZServicePrincipal", "AZBase"),
+    "AZApp":              ("AZApp", "AZBase"),
+    "AZVM":               ("AZVM", "AZBase"),
+    "AZKeyVault":         ("AZKeyVault", "AZBase"),
+    "AZSubscription":     ("AZSubscription", "AZBase"),
+    "AZManagementGroup":  ("AZManagementGroup", "AZBase"),
+}
+
+# ADSynth edge type -> kind in BloodHound
+EDGE_KINDS: Dict[str, str] = {
+    **{kind: kind for kind in (
+        "AddMember", "AddSelf", "AllExtendedRights", "AllowedToAct",
+        "AllowedToDelegate", "Contains", "ForceChangePassword", "GenericAll",
+        "GenericWrite", "GetChanges", "GetChangesAll", "HasSession", "MemberOf",
+        "ReadLAPSPassword", "WriteDacl",
+        "AZContains", "AZHasRole", "AZKeyVaultContributor", "AZMemberOf",
+        "AZOwns", "AZRunsAs", "AZVMContributor",
+    )},
+    "GpLink":          "GPLink",
+    "Owns":            "OwnsRaw",
+    "WriteOwner":      "WriteOwnerRaw",
+    "MEMBER_OF":       "MemberOf",
+    "CLOUD_MEMBER_OF": "AZMemberOf",
+    "HAS_AZ_ROLE":     "AZHasRole",
+}
+
+# Rights that BloodHound computes from the local groups of a computer:
+# edge type -> (RID, name) of the group
+LOCAL_GROUPS: Dict[str, Tuple[str, str]] = {
+    "AdminTo":     ("544", "ADMINISTRATORS"),
+    "ADMIN_TO":    ("544", "ADMINISTRATORS"),
+    "CanRDP":      ("555", "REMOTE DESKTOP USERS"),
+    "CAN_RDP":     ("555", "REMOTE DESKTOP USERS"),
+    "ExecuteDCOM": ("562", "DISTRIBUTED COM USERS"),
+    "CanPSRemote": ("580", "REMOTE MANAGEMENT USERS"),
+}
+
+# Properties that have another name in BloodHound, after the change to lower case
+PROPERTY_NAMES = {
+    "os": "operatingsystem",
+    "upn": "userprincipalname",
+    "roletemplateid": "templateid",
+    "roleid": "templateid",
+}
+
+# Properties that are lists in BloodHound, but text with commas in some graphs
+LIST_PROPERTIES = ("serviceprincipalnames", "sidhistory")
 
 
 # ---------------------------------------------------------------------------
-# Label -> BloodHound type string
+# Nodes
 # ---------------------------------------------------------------------------
 
-def _bh_type(label: str, plane: Optional[str] = None) -> str:
-    """
-    Map your NodeLabel + plane to BloodHound CE entity type string.
-    The type string controls which file the node goes into and how
-    BloodHound renders it.
-    """
-    mapping = {
-        "ADDomain":         "domains",
-        "Tenant":           "aztenants",
-        "Group":            "groups",
-        "AzureADGroup":     "azgroups",
-        "AzureADRole":      "azroles",
-        "ServicePrincipal": "azserviceprincipals",
-        "ManagedIdentity":  "azmanaged",
-        "AutomationAccount":"computers",
-        "SyncIdentity":     "azserviceprincipals",
-        "Computer":         "computers",
-        "Server":           "computers",
-        "OU":               "ous",
-        "GPO":              "gpos",
-        "ConditionalAccessPolicy": "azconditionalaccesses",
-    }
-
-    # User is split by plane
-    if label == "User":
-        if plane and plane == "Entra":
-            return "azusers"
-        return "users"  # AD user (default)
-
-    return mapping.get(label, "base")
+def _node_type(node: Dict[str, Any]) -> str:
+    """ADSynth type of a node: its first label that is not a general one."""
+    return next((l for l in node["labels"] if l not in ("Base", "Compromised")), "Unknown")
 
 
-# ---------------------------------------------------------------------------
-# Build ObjectIdentifier from node properties
-# ---------------------------------------------------------------------------
+def _node_kinds(node: Dict[str, Any]) -> Tuple[str, ...]:
+    """Kinds of a node in BloodHound."""
+    node_type = _node_type(node)
+    if node_type == "User" and node["properties"].get("plane") == "Entra":
+        return NODE_KINDS["AZUser"]
+    return NODE_KINDS.get(node_type, (CUSTOM_PREFIX + node_type,))
+
+
+def _clean_id(value: Any) -> str:
+    """BloodHound writes identifiers in upper case and does not support a colon."""
+    return str(value).upper().replace(":", "-")
+
 
 def _object_id(node: Dict[str, Any]) -> str:
-    """
-    BloodHound requires a stable ObjectIdentifier.
-    Priority:  sid > objectid > tenantGuid > appId > id
-    All returned uppercased (BloodHound convention for SIDs).
-    """
+    """SID or GUID of a node, or its identifier in the graph if it has neither."""
     props = node["properties"]
-    for key in ("sid", "objectid", "objectId", "tenantGuid", "appId"):
-        val = props.get(key)
-        if val and str(val).strip():
-            return str(val).upper()
-    return node["id"].upper()
+    return _clean_id(next((props[key] for key in ("objectid", "objectId", "sid", "tenantGuid")
+                           if props.get(key)), node["id"]))
+
+
+def _clean_properties(props: Dict[str, Any]) -> Dict[str, Any]:
+    """Properties that BloodHound accepts: names in lower case, no null, no nested object."""
+    clean = {}
+    for name, value in props.items():
+        if isinstance(value, list) and len(value) == 1 and isinstance(value[0], bool):
+            value = value[0]
+        if value is None or value == "null" or isinstance(value, dict):
+            continue
+        name = name.lower()
+        if name in LIST_PROPERTIES and isinstance(value, str):
+            value = [item for item in value.split(",") if item]
+        clean[PROPERTY_NAMES.get(name, name)] = value
+    return clean
+
+
+def _convert_nodes(nodes: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+    """Return {identifier in the graph: OpenGraph node}."""
+    kinds = {node["id"]: _node_kinds(node) for node in nodes}
+
+    ids: Dict[str, str] = {}
+    used = set()
+    for node in nodes:
+        object_id = _object_id(node)
+        if object_id in used:   # BloodHound would merge two nodes with one identifier
+            object_id = _clean_id(f"{object_id}-{node['id']}")
+        used.add(object_id)
+        ids[node["id"]] = object_id
+
+    # A node refers to its domain and its tenant by identifier, SID, GUID or name
+    domains: Dict[str, str] = {}
+    tenants: Dict[str, str] = {}
+    for node in nodes:
+        known = {"Domain": domains, "AZTenant": tenants}.get(kinds[node["id"]][0])
+        if known is not None:
+            for key in (node["id"], ids[node["id"]], node["properties"].get("name")):
+                known[_clean_id(key)] = ids[node["id"]]
+
+    records = {}
+    for node in nodes:
+        node_id, props = node["id"], node["properties"]
+        kind = kinds[node_id][0]
+        clean = _clean_properties(props)
+        for name in ("id", "objectid", "domainid", "tenantid"):
+            clean.pop(name, None)
+
+        domain = domains.get(_clean_id(props.get("domainId"))) or domains.get(_clean_id(props.get("domain")))
+        tenant = tenants.get(_clean_id(props.get("tenantId") or props.get("tenantid")))
+        if kind == "Domain":
+            domain = ids[node_id]
+        if kind == "AZTenant":
+            tenant = ids[node_id]
+        if domain:
+            clean["domainsid"] = domain
+        if tenant:
+            clean["tenantid"] = tenant
+
+        if kind in ("Domain", "AZTenant"):
+            clean["collected"] = True       # BloodHound analyzes only collected domains
+        if kind == "User":
+            clean.setdefault("samaccountname", str(props.get("name", "")).split("@")[0])
+        if kind == "AZServicePrincipal":
+            clean["serviceprincipaltype"] = (
+                "ManagedIdentity" if _node_type(node) == "ManagedIdentity" else "Application")
+        if kind == "AZRole":
+            # BloodHound reads this property of every role and compares it in lower case
+            clean["templateid"] = str(clean.get("templateid", "")).lower()
+        if "Compromised" in node["labels"]:
+            clean["owned"] = True
+        clean["adsynthtype"] = _node_type(node)
+
+        records[node_id] = {"id": ids[node_id], "kinds": list(kinds[node_id]), "properties": clean}
+    return records
 
 
 # ---------------------------------------------------------------------------
-# Build per-type node record in BloodHound format
+# Conversion of a graph
 # ---------------------------------------------------------------------------
 
-def _build_bh_node(node: Dict[str, Any], bh_type: str) -> Dict[str, Any]:
-    """
-    Convert one internal node dict to BloodHound CE node record.
-    BloodHound expects:
-      {
-        "ObjectIdentifier": "...",
-        "Properties": {
-          "name":        "...",
-          "domain":      "...",    # required for AD objects
-          "distinguishedname": "",
-          "description": "",
-          "enabled":     true/false,
-          "highvalue":   false,
-          ...
-        },
-        # Arrays populated later when edges are processed:
-        "Members":   [],   # for groups
-        "Aces":      [],
-        "Trusts":    [],   # for domains
-      }
-    """
-    props  = node["properties"]
-    obj_id = _object_id(node)
+def convert_graph(nodes: List[Dict[str, Any]], edges: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Convert a graph from run.py or from an interactive command to an OpenGraph payload."""
+    records = _convert_nodes(nodes)
+    out_nodes = list(records.values())
+    out_edges: List[Dict[str, Any]] = []
 
-    # Base properties BloodHound always wants
-    bh_props: Dict[str, Any] = {
-        "name":              str(props.get("name", "")).upper(),
-        "domain":            str(props.get("domain", props.get("fqdn", ""))).upper(),
-        "distinguishedname": props.get("distinguishedname", ""),
-        "description":       props.get("description", ""),
-        "enabled":           bool(props.get("enabled", True)),
-        "highvalue":         bool(props.get("highvalue", False)),
-        "admincount":        bool(props.get("admincount", False)),
-        # Extra paper-specific properties — BH will ignore unknowns gracefully
-        "plane":             props.get("plane", ""),
-        "runId":             props.get("runId", ""),
+    def kind_of(node_id: str) -> str:
+        return records[node_id]["kinds"][0]
+
+    def add_edge(start_id: str, kind: str, end_id: str, props: Optional[Dict[str, Any]] = None) -> None:
+        out_edges.append({
+            "start": {"match_by": "id", "value": start_id},
+            "end":   {"match_by": "id", "value": end_id},
+            "kind":  kind,
+            "properties": _clean_properties(props or {}),
+        })
+
+    # One view of an edge in either format: (type, start, end, properties)
+    triples = []
+    inside = defaultdict(list)      # OU, container or group -> the objects in it
+    for edge in edges:
+        start, end = edge["start"], edge["end"]
+        if isinstance(start, dict):
+            start, end = start["id"], end["id"]
+        rel_type = edge.get("relType") or edge["label"]
+        triples.append((rel_type, start, end, edge.get("properties")))
+        if rel_type == "Contains":
+            inside[start].append(end)
+        elif rel_type in ("MemberOf", "MEMBER_OF"):
+            inside[end].append(start)
+
+    computers_in: Dict[str, List[str]] = {}
+
+    def find_computers(target: str) -> List[str]:
+        """The target itself if it is a computer, otherwise all computers in the OU or the group."""
+        if target not in computers_in:
+            found, seen, stack = [], {target}, [target]
+            while stack:
+                current = stack.pop()
+                if kind_of(current) == "Computer":
+                    found.append(current)
+                    continue
+                for item in inside.get(current, ()):
+                    if item not in seen:
+                        seen.add(item)
+                        stack.append(item)
+            computers_in[target] = found
+        return computers_in[target]
+
+    local_groups = set()
+
+    def local_group_of(computer: str, rel_type: str) -> str:
+        """Identifier of the local group that gives a right on a computer."""
+        rid, name = LOCAL_GROUPS[rel_type]
+        computer_id, props = records[computer]["id"], records[computer]["properties"]
+        group_id = f"{computer_id}-{rid}"
+        if group_id not in local_groups:
+            local_groups.add(group_id)
+            host = str(props.get("name", computer_id)).replace("@", ".")
+            out_nodes.append({
+                "id": group_id,
+                "kinds": ["ADLocalGroup", "Base"],
+                "properties": _clean_properties({
+                    "name": f"{name}@{host}", "domainsid": props.get("domainsid")}),
+            })
+            add_edge(group_id, "LocalToComputer", computer_id)
+            if rel_type in ("CanRDP", "CAN_RDP"):
+                # BloodHound also needs the right to log on through this group
+                add_edge(group_id, "RemoteInteractiveLogonRight", computer_id)
+        return group_id
+
+    memberships = set()
+    trusts = set()
+    contained = set()               # Entra ID objects that have a container
+    without_computer = 0
+
+    for rel_type, start, end, props in triples:
+        start_id, end_id = records[start]["id"], records[end]["id"]
+
+        if rel_type in LOCAL_GROUPS:
+            computers = find_computers(end)
+            without_computer += not computers
+            for computer in computers:
+                membership = (start_id, local_group_of(computer, rel_type))
+                if membership not in memberships:
+                    memberships.add(membership)
+                    add_edge(start_id, "MemberOfLocalGroup", membership[1])
+            continue
+
+        if rel_type in ("SyncedTo", "SYNCED_TO", "SyncedFrom"):
+            ad_user, az_user = (end, start) if rel_type == "SyncedFrom" else (start, end)
+            if kind_of(ad_user) == "User" and kind_of(az_user) == "AZUser":
+                az_props = records[az_user]["properties"]
+                if az_props.setdefault("onpremid", records[ad_user]["id"]) == records[ad_user]["id"]:
+                    az_props["onpremsyncenabled"] = True
+                    continue
+
+        if rel_type == "HAS_SESSION":       # User -> Computer in the schema of run.py
+            add_edge(end_id, "HasSession", start_id, props)
+        elif rel_type == "DOMAIN_TRUSTS":   # The start domain trusts the end domain
+            kind = "SameForestTrust" if props.get("trustType") == "ParentChild" else "CrossForestTrust"
+            directions = [(start_id, end_id)]
+            if props.get("direction") == "Bidirectional":
+                directions.append((end_id, start_id))
+            for trust in directions:
+                if (trust, kind) not in trusts:     # The graph can have an edge for each direction
+                    trusts.add((trust, kind))
+                    add_edge(trust[0], kind, trust[1], props)
+        else:
+            add_edge(start_id, EDGE_KINDS.get(rel_type, CUSTOM_PREFIX + rel_type), end_id, props)
+            if rel_type == "AZContains":
+                contained.add(end)
+
+    # BloodHound finds the objects of a tenant through AZContains
+    for node_id, record in records.items():
+        tenant_id = record["properties"].get("tenantid")
+        if (tenant_id and "AZBase" in record["kinds"] and kind_of(node_id) != "AZTenant"
+                and node_id not in contained):
+            add_edge(tenant_id, "AZContains", record["id"])
+
+    if without_computer:
+        print(f"  [BH] {without_computer} rights on an OU or a group without computers are not exported")
+
+    return {
+        "metadata": {"source_kind": SOURCE_KIND},
+        "graph": {"nodes": out_nodes, "edges": out_edges},
     }
-
-    # Type-specific extras
-    if bh_type == "users":
-        bh_props.update({
-            "samaccountname":        props.get("name", "").split("@")[0],
-            "userprincipalname":     props.get("upn", props.get("name", "")),
-            "pwdlastset":            props.get("pwdlastset", -1),
-            "lastlogon":             props.get("lastlogon", -1),
-            "lastlogontimestamp":    props.get("lastlogontimestamp", -1),
-            "dontreqpreauth":        bool(props.get("dontreqpreauth", False)),
-            "passwordnotreqd":       bool(props.get("passwordnotreqd", False)),
-            "pwdneverexpires":       bool(props.get("pwdneverexpires", False)),
-            "sensitive":             bool(props.get("sensitive", False)),
-            "unconstraineddelegation": bool(props.get("unconstraineddelegation", False)),
-            "hasspn":                bool(props.get("hasspn", False)),
-        })
-
-    elif bh_type == "azusers":
-        bh_props.update({
-            "userprincipalname": props.get("upn", props.get("name", "")),
-            "tenantid":          props.get("tenantId", props.get("tenantid", "")),
-        })
-
-    elif bh_type == "domains":
-        bh_props.update({
-            "functionallevel": props.get("functionallevel", ""),
-            "sid":             props.get("sid", obj_id),
-        })
-
-    elif bh_type == "aztenants":
-        bh_props.update({
-            "tenantid": props.get("tenantGuid", props.get("tenantId", "")),
-        })
-
-    elif bh_type in ("groups", "azgroups"):
-        bh_props.update({
-            "objectid": obj_id,
-        })
-
-    elif bh_type == "azserviceprincipals":
-        bh_props.update({
-            "appid":             props.get("appId", ""),
-            "tenantid":          props.get("tenantId", ""),
-            "serviceprincipaltype": props.get("ownerType", ""),
-        })
-
-    elif bh_type == "computers":
-        bh_props.update({
-            "operatingsystem":   props.get("os", props.get("operatingsystem", "")),
-            "unconstraineddelegation": bool(props.get("unconstraineddelegation", False)),
-            "enabled":           True,
-        })
-
-    record: Dict[str, Any] = {
-        "ObjectIdentifier": obj_id,
-        "Properties":       bh_props,
-        "Aces":             [],
-        "IsDeleted":        False,
-        "IsACLProtected":   False,
-    }
-
-    # Pre-allocate edge arrays relevant to each type
-    if bh_type in ("groups", "azgroups"):
-        record["Members"] = []
-    if bh_type == "domains":
-        record["Trusts"]       = []
-        record["ChildObjects"] = []
-        record["Links"]        = []
-    if bh_type == "computers":
-        record["LocalAdmins"]  = []
-        record["Sessions"]     = []
-
-    return record
 
 
 # ---------------------------------------------------------------------------
@@ -233,162 +366,69 @@ def export_bloodhound(
     run_id: str = "export",
 ) -> str:
     """
-    Convert HYBRID_NODES + HYBRID_EDGES into BloodHound CE zip.
+    Write a graph as a zip file for BloodHound CE.
 
     Parameters
     ----------
-    nodes      : list of internal node dicts (from HYBRID_NODES)
-    edges      : list of internal edge dicts (from HYBRID_EDGES)
-    output_dir : directory to write the zip into
-    run_id     : used as zip filename prefix
+    nodes, edges : the graph, as in HYBRID_NODES and HYBRID_EDGES (run.py) or
+                   as in NODES and EDGES (interactive commands)
+    output_dir   : directory to write the zip into
+    run_id       : used as zip filename prefix
 
     Returns
     -------
     Full path to the written zip file.
     """
+    payload = convert_graph(nodes, edges)
+    graph = payload["graph"]
+
+    node_counts = Counter(node["kinds"][0] for node in graph["nodes"])
+    edge_counts = Counter(edge["kind"] for edge in graph["edges"])
+    for title, counts in (("nodes", node_counts), ("edges", edge_counts)):
+        print(f"  [BH] {sum(counts.values())} {title}")
+        for kind, count in sorted(counts.items()):
+            print(f"         {kind:<32} {count:>8}")
+
     os.makedirs(output_dir, exist_ok=True)
-
-    # ── Step 1: Build per-type node records ──────────────────────────────────
-    # bh_records[type_str] = {obj_id: record_dict}
-    bh_records: Dict[str, Dict[str, Dict]] = defaultdict(dict)
-    # internal_id -> obj_id  (needed for edge lookup)
-    id_to_objid: Dict[str, str] = {}
-
-    for node in nodes:
-        label = node["labels"][0] if node["labels"] else "base"
-        plane = node["properties"].get("plane", "")
-        bh_type = _bh_type(label, plane)
-        obj_id  = _object_id(node)
-
-        id_to_objid[node["id"]] = obj_id
-
-        if obj_id not in bh_records[bh_type]:
-            bh_records[bh_type][obj_id] = _build_bh_node(node, bh_type)
-
-    # ── Step 2: Embed edges into node records ─────────────────────────────────
-    # Edges that don't embed go into a generic relationships list
-    generic_rels: List[Dict[str, Any]] = []
-
-    for edge in edges:
-        src_id  = id_to_objid.get(edge["start"], edge["start"].upper())
-        dst_id  = id_to_objid.get(edge["end"],   edge["end"].upper())
-        rel     = edge["relType"]
-
-        member_ref = {"ObjectIdentifier": dst_id, "IsInherited": False}
-
-        if rel == "MEMBER_OF":
-            # Find the Group record and add member
-            group_rec = bh_records["groups"].get(dst_id)
-            if group_rec and "Members" in group_rec:
-                group_rec["Members"].append({"ObjectIdentifier": src_id, "IsInherited": False})
-
-        elif rel == "CLOUD_MEMBER_OF":
-            group_rec = bh_records["azgroups"].get(dst_id)
-            if group_rec and "Members" in group_rec:
-                group_rec["Members"].append({"ObjectIdentifier": src_id, "IsInherited": False})
-
-        elif rel == "DOMAIN_TRUSTS":
-            domain_rec = bh_records["domains"].get(src_id)
-            if domain_rec and "Trusts" in domain_rec:
-                domain_rec["Trusts"].append({
-                    "TargetDomainSid":  dst_id,
-                    "TargetDomainName": "",
-                    "IsTransitive":     True,
-                    "TrustDirection":   2,   # Bidirectional
-                    "TrustType":        "ParentChild",
-                    "SidFilteringEnabled": False,
-                })
-
-        elif rel == "ADMIN_TO":
-            computer_rec = bh_records["computers"].get(dst_id)
-            if computer_rec and "LocalAdmins" in computer_rec:
-                computer_rec["LocalAdmins"].append({"ObjectIdentifier": src_id, "IsInherited": False})
-
-        else:
-            # All other edges go to generic rels file
-            # BloodHound CE OpenGraph supports a "rels" type for arbitrary edges
-            generic_rels.append({
-                "StartNode": src_id,
-                "EndNode":   dst_id,
-                "RelType":   rel,
-            })
-
-    # ── Step 3: Write zip ─────────────────────────────────────────────────────
     zip_path = os.path.join(output_dir, f"{run_id}_bloodhound.zip")
-
     with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
-
-        for bh_type, records in bh_records.items():
-            if not records:
-                continue
-            data = list(records.values())
-            payload = {
-                "data": data,
-                "meta": {
-                    "methods": 0,
-                    "type":    bh_type,
-                    "count":   len(data),
-                    "version": 5,
-                },
-            }
-            filename = f"{bh_type}.json"
-            zf.writestr(filename, json.dumps(payload, indent=2))
-            print(f"  [BH] {filename:<35} {len(data):>5} records")
-
-        # Generic relationships file (custom edges BloodHound may partially render)
-        if generic_rels:
-            payload = {
-                "data": generic_rels,
-                "meta": {
-                    "methods": 0,
-                    "type":    "rels",
-                    "count":   len(generic_rels),
-                    "version": 5,
-                },
-            }
-            zf.writestr("rels.json", json.dumps(payload, indent=2))
-            print(f"  [BH] {'rels.json':<35} {len(generic_rels):>5} records")
+        zf.writestr(f"{run_id}.json", json.dumps(payload, separators=(",", ":")))
 
     print(f"\n  BloodHound zip written: {zip_path}")
     return zip_path
 
 
 # ---------------------------------------------------------------------------
-# Standalone mode: reads graph.jsonl produced by run.py
+# Standalone mode: reads a graph file
 # ---------------------------------------------------------------------------
 
-def load_jsonl(path: str):
-    """Load HYBRID_NODES and HYBRID_EDGES from a graph.jsonl file."""
+def load_jsonl(path: str) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """Load the nodes and the edges of a graph file with one JSON object per line."""
     nodes, edges = [], []
     with open(path, "r", encoding="utf-8") as fh:
-        for line in fh:
-            line = line.strip()
-            if not line:
+        for number, line in enumerate(fh, start=1):
+            if not line.strip():
                 continue
-            rec = json.loads(line)
-            if rec.get("type") == "node":
-                nodes.append({
-                    "id":         rec["id"],
-                    "labels":     rec["labels"],
-                    "properties": rec["properties"],
-                })
-            elif rec.get("type") == "relationship":
-                edges.append({
-                    "start":   rec["start"],
-                    "end":     rec["end"],
-                    "relType": rec["relType"],
-                    "properties": rec.get("properties", {}),
-                })
+            record = json.loads(line)
+            is_node = record.get("type") == "node"
+            if not record.keys() >= ({"id", "labels", "properties"} if is_node else {"start", "end"}):
+                # generate_azure and generate_hybrid wrote such lines up to version 2.0.0
+                raise ValueError(f"{path}, line {number}: unknown format of a "
+                                 f"{'node' if is_node else 'relationship'}. Generate the graph again.")
+            (nodes if is_node else edges).append(record)
     return nodes, edges
 
 
 def main():
+    from adsynth.helpers.console import allow_all_characters
+    allow_all_characters()
     parser = argparse.ArgumentParser(
-        description="Export graph.jsonl to BloodHound CE OpenGraph zip"
+        description="Export an ADSynth graph to a BloodHound CE OpenGraph zip"
     )
     parser.add_argument(
         "--jsonl", required=True,
-        help="Path to graph.jsonl produced by run.py"
+        help="Path to a graph file: graph.jsonl from run.py, or a file that an "
+             "interactive command wrote to generated_datasets"
     )
     parser.add_argument(
         "--output-dir", default=".",
@@ -401,7 +441,10 @@ def main():
     args = parser.parse_args()
 
     print(f"\nLoading {args.jsonl} ...")
-    nodes, edges = load_jsonl(args.jsonl)
+    try:
+        nodes, edges = load_jsonl(args.jsonl)
+    except (OSError, ValueError) as error:
+        parser.error(str(error))
     print(f"  Loaded {len(nodes)} nodes, {len(edges)} edges")
 
     print(f"\nConverting to BloodHound CE format ...")

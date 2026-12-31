@@ -51,8 +51,8 @@ def create_user(user, parameters):
     passwordnotreqd = user["Properties"]["passwordnotreqd"]
     unconstraineddelegation = user["Properties"]["unconstraineddelegation"]
     sensitive = user["Properties"]["sensitive"]
-    enabled = enabled_property,
-    pwdneverexpires = pwdneverexpires_property,
+    enabled = enabled_property
+    pwdneverexpires = pwdneverexpires_property
     lastlogon = user["Properties"]["lastlogon"]
     lastlogontimestamp = user["Properties"]["lastlogontimestamp"]
     pwdlastset = user["Properties"]["pwdlastset"]

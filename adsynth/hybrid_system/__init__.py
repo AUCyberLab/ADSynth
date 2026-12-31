@@ -55,6 +55,7 @@ from adsynth.hybrid_system.invariant_validators import (
 from adsynth.hybrid_system.hybrid_config import (
     DEFAULT_HYBRID_CONFIG,
     load_hybrid_config,
+    unknown_settings,
     validate_config,
 )
 
@@ -81,7 +82,7 @@ __all__ = [
     "check_sync_identity_invariant", "check_phs_invariant",
     "check_pta_invariant", "check_adfs_invariant",
     # hybrid_config
-    "DEFAULT_HYBRID_CONFIG", "load_hybrid_config", "validate_config",
+    "DEFAULT_HYBRID_CONFIG", "load_hybrid_config", "unknown_settings", "validate_config",
     # reproducibility_bundle
     "write_reproducibility_bundle", "print_bundle_summary",
 ]

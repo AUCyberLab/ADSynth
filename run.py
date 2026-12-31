@@ -1,25 +1,17 @@
 #!/usr/bin/env python3
 """
-run.py — Week 1 CLI entry point for the Hybrid Identity Graph Generator
-========================================================================
-Usage:
-  python run.py [OPTIONS]
+run.py — CLI entry point for the Hybrid Identity Graph Generator
+=================================================================
+Generates a hybrid graph (domains, tenants, sync links, users, groups and
+non-human identities), checks its semantic invariants, and writes the graph,
+the reproducibility bundle and a BloodHound CE file to <output-dir>/<run-id>/.
 
-Options:
-  --config PATH     Path to configuration JSON file Θ  (default: built-in defaults)
-  --seed INT        Global random seed for reproducibility  (default: 42)
-  --seed-file PATH  Path to JSON file containing the full seed vector s
-  --output-dir DIR  Output directory for the run bundle  (default: ./generated_datasets)
-  --run-id STR      Human-readable run identifier  (default: auto-generated)
-  --validate        Run semantic invariant checks after generation  (default: True)
-  --registry-info   Print the schema registry summary and exit
-  --help            Show this message and exit
+Examples:
+  python run.py --seed 1337 --run-id my-run
+  python run.py --seed-file generated_datasets/my-run/seed.json \\
+                --config generated_datasets/my-run/config.json
 
-Week 1 deliverable: produces an empty graph (no entity generators yet) plus
-the reproducibility bundle, demonstrating the full pipeline skeleton.
-
-Example:
-  python run.py --seed 1337 --output-dir ./runs/week1
+The second command generates the same graph again, in the folder my-run-rerun.
 """
 
 import argparse
@@ -33,6 +25,7 @@ import uuid
 # ─── allow running from repo root without installing ──────────────────────────
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+from adsynth.helpers.console import allow_all_characters
 from adsynth.hybrid_system import (
     # schema
     SCHEMA_VERSION,
@@ -44,6 +37,7 @@ from adsynth.hybrid_system import (
     HYBRID_EDGES,
     # config
     load_hybrid_config,
+    unknown_settings,
     DEFAULT_HYBRID_CONFIG,
     # validation
     print_validation_report,
@@ -78,6 +72,15 @@ def load_seed_vector(seed_file: str) -> dict:
     """Load a seed vector from a JSON file."""
     with open(seed_file, "r", encoding="utf-8") as fh:
         return json.load(fh)
+
+
+def unused_run_dir(run_dir: str) -> str:
+    """Return run_dir, or a new folder beside it if run_dir exists already."""
+    candidate, n = run_dir, 1
+    while os.path.exists(candidate):
+        candidate = f"{run_dir}-rerun" if n == 1 else f"{run_dir}-rerun-{n}"
+        n += 1
+    return candidate
 
 
 # Week 2 generator
@@ -136,7 +139,7 @@ def generate_graph(config: dict, seed: dict) -> dict:
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="run.py",
-        description="Hybrid AD-Entra Identity Graph Generator — Week 1 CLI",
+        description="Hybrid AD-Entra Identity Graph Generator",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=__doc__,
     )
@@ -153,12 +156,14 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Path to JSON file containing the full seed vector s (overrides --seed)",
     )
     parser.add_argument(
-        "--output-dir", default="generated_datasets", metavar="DIR",
-        help="Output directory for the run bundle (default: ./generated_datasets)",
+        "--output-dir", metavar="DIR",
+        help="Output directory for the run bundle "
+             "(default: Output.outputDir in the configuration, ./generated_datasets)",
     )
     parser.add_argument(
         "--run-id", metavar="STR",
-        help="Human-readable run identifier (default: auto-generated)",
+        help="Human-readable run identifier, which is part of the identifiers in the graph "
+             "(default: the identifier in the seed file, otherwise auto-generated)",
     )
     parser.add_argument(
         "--no-validate", action="store_true",
@@ -172,6 +177,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
 
 
 def main(argv=None) -> int:
+    allow_all_characters()
     parser = build_arg_parser()
     args = parser.parse_args(argv)
 
@@ -195,11 +201,18 @@ def main(argv=None) -> int:
         for e in config_errors:
             print(f"    ✗ {e}")
         return 1
+    for name in unknown_settings(config):
+        print(f"  WARNING: {name} is not a setting of run.py and has no effect")
     print(f"       Config loaded: {len(config)} top-level sections")
     if args.config:
         print(f"       Source: {args.config}")
     else:
         print(f"       Source: built-in defaults")
+    # Version 2.0.0 ignored these numbers, and its config.json contains 5, 3 and 2
+    fixed = [f"{name}={count}" for name, count in config["NonHumanIdentity"].items()
+             if name.startswith("n") and count is not None]
+    if fixed:
+        print(f"       Fixed numbers of non-human identities: {', '.join(fixed)}")
 
     # ── Build seed vector s ───────────────────────────────────────────────────
     print(f"\n[2/5] Building seed vector...")
@@ -211,11 +224,18 @@ def main(argv=None) -> int:
         print(f"       globalSeed={seed['globalSeed']} → expanded to {len(seed)} sub-seeds")
 
     # ── Run ID ────────────────────────────────────────────────────────────────
-    run_id = args.run_id or f"run-{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}"
-    run_dir = os.path.join(args.output_dir, run_id)
+    # The run ID is part of the identifiers in the graph, so a re-run from a
+    # seed file keeps it, and writes to a new folder.
+    run_id = (args.run_id or seed.get("_run_id")
+              or f"run-{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}")
+    run_dir = os.path.join(args.output_dir or config["Output"]["outputDir"], run_id)
+    if args.seed_file and not args.run_id:
+        run_dir = unused_run_dir(run_dir)
     print(f"       runId: {run_id}")
     print(f"       runDir: {run_dir}")
     seed["_run_id"] = run_id   # make available to generators
+    # The dates of passwords and logons are relative to this time
+    seed.setdefault("_reference_time", int(time.time()))
 
     # ── Generate graph ────────────────────────────────────────────────────────
     print(f"\n[3/5] Generating graph...")

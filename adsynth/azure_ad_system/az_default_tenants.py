@@ -10,12 +10,12 @@ def az_create_tenant(tenant_name):
     meta = TENANT_METADATA.get(tenant_id, {})
 
     keys = [
-        "labels", "name", "objectid", "displayName",
+        "labels", "name", "objectid", "tenantid", "displayName",
         "plane", "runId",
         "orgType", "posture",
     ]
     values = [
-        "AZTenant", tenant_name, tenant_id, tenant_name,
+        "AZTenant", tenant_name, tenant_id, tenant_id, tenant_name,
         "Entra", RUN_ID,
         meta.get("orgType", "parent"),
         meta.get("posture", "average"),

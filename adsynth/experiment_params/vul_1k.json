@@ -98,7 +98,8 @@
             "GenericWrite": 15,
             "WriteOwner": 15,
             "WriteDacl": 15,
-            "AddMember": 30,
+            "AddMember": 15,
+            "AddSelf": 15,
             "ForceChangePassword": 15,
             "AllExtendedRights": 10
         }

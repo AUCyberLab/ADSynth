@@ -41,25 +41,14 @@
 # (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
+from adsynth.utils.parameters import get_weighted_list
+
+ACL_RIGHTS = ["GenericAll", "GenericWrite", "WriteOwner", "WriteDacl", "AddMember", "AddSelf",
+              "ForceChangePassword", "AllExtendedRights"]
+
 ACLS_LIST = ["GenericAll"] * 10 + ["GenericWrite"] * 15 + ["WriteOwner"] * 15 + ["WriteDacl"] * \
             15 + ["AddMember"] * 15 + ["AddSelf"] * 15 + ["ForceChangePassword"] * \
             15 + ["AllExtendedRights"] * 10
 
 def get_acls_list(prob):
-    sum = 0
-    for key in prob.keys():
-        sum += prob[key]
-    if sum != 100:
-        return ACLS_LIST
-    try:
-        return ["AllExtendedRights"] * prob["AllExtendedRights"] +\
-            ["GenericAll"] * prob["GenericAll"] +\
-            ["GenericWrite"] * prob["GenericWrite"] +\
-            ["WriteOwner"] * prob["WriteOwner"] +\
-            ["WriteDacl"] * prob["WriteDacl"] +\
-            ["ForceChangePassword"] * prob["ForceChangePassword"] +\
-            ["AddSelf"] * prob["AddSelf"] +\
-            ["Addmember"] * prob["AddMember"]
-            
-    except:
-        return ACLS_LIST
+    return get_weighted_list(prob, ACL_RIGHTS, ACLS_LIST, "ACLsProbability")

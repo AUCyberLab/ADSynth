@@ -38,7 +38,7 @@ from adsynth.DATABASE import (
     AI_AGENT_NODE_INDICES,
     TENANT_METADATA,
     node_operation, edge_operation, get_node_index,
-    ridcount,
+    next_free_sid,
 )
 
 
@@ -332,9 +332,7 @@ def _create_automation_account(
     rng: random.Random,
 ) -> int:
     """Create one AutomationAccount node. Returns node index."""
-    rid = ridcount[0]
-    ridcount[0] += 1
-    aa_sid = f"{domain_sid}-{rid}"
+    aa_sid = next_free_sid(domain_sid)
 
     short_name = domain_name.split(".")[0]
     display_name = f"AA_{short_name}_{index}@{domain_name}"
@@ -600,7 +598,11 @@ def _force_ai_agent(idx: int, agent_type: str, tenant_id: str, rng: random.Rando
     NODES[idx]["properties"]["humanOversight"] = _sample_human_oversight(rng, posture)
     NODES[idx]["properties"]["toolAccess"] = _sample_tool_access(rng, posture)
     NODES[idx]["properties"]["maxAutonomyLevel"] = _sample_max_autonomy(rng, posture)
-    NODES[idx]["properties"]["name"] = f"AIAgent_{agent_type}_{NODES[idx]['properties']['name']}"
+    # Names end with the tenant and the index: SP_TESTLAB_0 becomes AIAgent_Orchestrator_TESTLAB_0,
+    # and so does AIAgent_Standalone_TESTLAB_0
+    old_name = NODES[idx]["properties"]["name"]
+    suffix = old_name.split("_", 2)[2] if old_name.startswith("AIAgent_") else old_name.split("_", 1)[1]
+    NODES[idx]["properties"]["name"] = f"AIAgent_{agent_type}_{suffix}"
     if idx not in AI_AGENT_NODE_INDICES:
         AI_AGENT_NODE_INDICES.append(idx)
     if idx not in NODE_GROUPS["AIAgent"]:
@@ -675,57 +677,23 @@ def create_non_humans(
             )
         mi_by_tenant[t_id] = mi_ids
 
-        # Guarantee at least one Orchestrator and one Subagent per tenant
-        tenant_ai_agents = [
-            idx for idx in sp_ids
-            if NODES[idx]["properties"].get("isAIAgent")
-        ]
+        # Guarantee at least one Orchestrator and one Subagent per tenant.
+        # We never change the last agent of the other guaranteed type.
+        guaranteed = ("Orchestrator", "Subagent")
+        for agent_type in guaranteed:
+            types = [NODES[idx]["properties"].get("agentType") for idx in sp_ids]
+            if agent_type in types:
+                continue
+            candidates = [
+                idx for idx, t in zip(sp_ids, types)
+                if t not in guaranteed or types.count(t) > 1
+            ]
+            if candidates:
+                _force_ai_agent(candidates[0], agent_type, t_id, rng)
 
-        has_orchestrator = any(
-            NODES[idx]["properties"].get("agentType") == "Orchestrator"
-            for idx in tenant_ai_agents
-        )
-        has_subagent = any(
-            NODES[idx]["properties"].get("agentType") == "Subagent"
-            for idx in tenant_ai_agents
-        )
-
-        # Force Orchestrator if missing
-        if not has_orchestrator and len(sp_ids) >= 1:
-            idx = sp_ids[0]
-            _force_ai_agent(idx, "Orchestrator", t_id, rng)
-
-        # Force Subagent if missing  
-        if not has_subagent and len(sp_ids) >= 2:
-            idx = sp_ids[1]
-            _force_ai_agent(idx, "Subagent", t_id, rng)
-
-    
-        if not tenant_ai_agents and sp_ids:
-            # Force the first SP to become an AI agent
-            idx = sp_ids[0]
-            posture = TENANT_METADATA.get(t_id, {}).get("posture", "average")
-            agent_type = rng.choices(
-                _AGENT_TYPES, weights=_AGENT_TYPE_WEIGHTS, k=1
-            )[0]
-            NODES[idx]["properties"]["isAIAgent"] = True
-            NODES[idx]["properties"]["agentType"] = agent_type
-            NODES[idx]["properties"]["agentFramework"] = rng.choices(
-                _AI_FRAMEWORKS, weights=_AI_FRAMEWORK_WEIGHTS, k=1
-            )[0]
-            NODES[idx]["properties"]["llmBackend"] = rng.choices(
-                _LLM_BACKENDS, weights=_LLM_BACKEND_WEIGHTS, k=1
-            )[0]
-            NODES[idx]["properties"]["humanOversight"] = _sample_human_oversight(rng, posture)
-            NODES[idx]["properties"]["toolAccess"] = _sample_tool_access(rng, posture)
-            NODES[idx]["properties"]["maxAutonomyLevel"] = _sample_max_autonomy(rng, posture)
-            NODES[idx]["properties"]["name"] = f"AIAgent_{agent_type}_{NODES[idx]['properties']['name']}"
-            AI_AGENT_NODE_INDICES.append(idx)
-            NODE_GROUPS["AIAgent"].append(idx)
-
-        # On-prem: 45% distributed across domains
-        n_onprem_total = round(total_generic * 0.45)
-        n_per_domain = max(1, n_onprem_total // max(1, len(domains)))
+    # On-prem: 45% distributed across domains
+    n_onprem_total = round(total_generic * 0.45)
+    n_per_domain = max(1, n_onprem_total // max(1, len(domains)))
 
     for domain in domains:
         aa_ids = []
@@ -746,7 +714,7 @@ def create_non_humans(
     rng_edges = random.Random(seed ^ 0xA1A1A1)
 
     orch_edges = create_agent_orchestration_edges(sp_by_tenant, rng_edges)
-    deleg_edges = 0  # called externally after Phase 5 when AZUser nodes exist
+    deleg_edges = 0  # ADSynth.py calls create_delegation_edges() itself
     tool_edges = create_tool_access_edges(sp_by_tenant, rng_edges)
 
     return {

@@ -3,8 +3,9 @@ from adsynth.utils.colors import O, W
 
 
 SW_NAME = "ADSynth"
-SW_VERSION = "1.1.1"
-RELEASE_DATE = "2024-02-28"
+# These two values must agree with CITATION.cff
+SW_VERSION = "2.0.0"
+RELEASE_DATE = "2026-09-29"
 
 
 def print_adsynth_software_information():

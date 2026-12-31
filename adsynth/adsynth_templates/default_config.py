@@ -92,11 +92,11 @@ DEFAULT_CONFIGURATIONS = {
             "GenericWrite": 15,
             "WriteOwner": 15,
             "WriteDacl": 15,
-            "AddMember": 30,
+            "AddMember": 15,
+            "AddSelf": 15,
             "ForceChangePassword": 15,
             "AllExtendedRights": 10
-        },
-        "ACLPrivilegedPercentage": 5
+        }
     },
     "nonACLs": {
         "nonACLsPercentage": 10,
@@ -154,9 +154,6 @@ DEFAULT_CONFIGURATIONS = {
 
 
     # AZURE PARAMETERS ----------------------------------
-    "AZTenant": {
-        "nTenants": 1
-    },
     "AZSubscription": {
         "nSubscriptions": 1
     },
@@ -166,7 +163,6 @@ DEFAULT_CONFIGURATIONS = {
     },
     "AZGroup": {
         "nGroups": 10,
-        "nDefaultGroups": 2,  # All Users, Global Admins
         "nMembersPerGroup": [1, 10]
     },
     "AZServicePrincipal": {
@@ -174,7 +170,6 @@ DEFAULT_CONFIGURATIONS = {
     },
     "AZApp": {
         "nApplications": 5,
-        "nDefaultApplications": 1,  # Azure Portal
         "spAssignmentProbability": 80
     },
     "AZRole": {
@@ -189,8 +184,7 @@ DEFAULT_CONFIGURATIONS = {
         "subscriptionsPerGroup": [1, 3]
     },
     "AZKeyVault": {
-        "nKeyVaults": 3,
-        "accessPolicyProbability": 20
+        "nKeyVaults": 3
     },
     "AZVM": {
         "nVMs": 5,
@@ -203,6 +197,25 @@ DEFAULT_CONFIGURATIONS = {
         "add_member": 5,
         "add_secret": 5,
         "owns_resource": 10
+    },
+
+
+    # PARAMETERS OF generate_hybrid_v2 ------------------
+    # The shares of a distribution are weights
+    "hybrid": {
+        "nTenants": 3,
+        "postureDistribution": {
+            "good": 40,
+            "average": 40,
+            "poor": 20
+        },
+        "syncModeDistribution": {
+            "PHS": 60,
+            "PTA": 20,
+            "ADFS": 10,
+            "Mixed": 10
+        },
+        "syncPercentage": 80
     }
 }
 

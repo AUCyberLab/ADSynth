@@ -26,16 +26,13 @@ import time
 from typing import Any, Dict, List, Tuple
 
 from adsynth.hybrid_system.schema_registry import NodeLabel, RelType, Plane
-from adsynth.hybrid_system.export_writer import add_node, add_edge
+from adsynth.hybrid_system.export_writer import add_node, add_edge, get_node_by_id
 from adsynth.generators.common import (
-    det_uuid, rand_uuid,
+    USER_BASE_RID, det_uuid, rand_uuid, sub_rng,
     make_domain_sid, make_object_sid,
     random_full_name, make_upn_ad, make_upn_entra, make_display_name,
     get_user_timestamp, weighted_choice,
 )
-
-# Starting RID for user objects (below 1000 reserved for system accounts)
-_BASE_RID = 1100
 
 
 # 
@@ -51,14 +48,14 @@ def _create_ad_user(
     rng: random.Random,
     current_time: int,
     config: Dict[str, Any],
-) -> str:
-    """Create one AD User node. Returns its objectid (SID)."""
+) -> Dict[str, Any]:
+    """Create one AD User node. Returns its properties."""
     user_cfg  = config["User"]
     enabled_w = user_cfg.get("enabled", 90)
 
     enabled = rng.randint(1, 100) <= enabled_w
     upn     = make_upn_ad(first, last, index, domain["fqdn"])
-    sid     = make_object_sid(domain["sid"], _BASE_RID + index)
+    sid     = make_object_sid(domain["sid"], USER_BASE_RID + index)
 
     pwdlastset = get_user_timestamp(rng, current_time, enabled)
     lastlogon  = get_user_timestamp(rng, current_time, enabled)
@@ -102,7 +99,7 @@ def _create_ad_user(
         "admincount":            False,
     }
     add_node(NodeLabel.User, node_id, props)
-    return node_id
+    return props
 
 
 def create_ad_users(
@@ -115,24 +112,21 @@ def create_ad_users(
     Generate AD User nodes for one domain.
     Returns list of {id, upn, enabled, domainId}.
     """
-    rng          = random.Random(seed["userSeed"] ^ hash(domain["id"]) & 0xFFFFFFFF)
-    current_time = int(time.time())
+    rng          = sub_rng(seed["userSeed"], domain["fqdn"])
+    # run.py stores the time in the seed vector, so that a re-run has the same dates
+    current_time = seed.get("_reference_time") or int(time.time())
     n_users      = config["User"]["nUsers"]
 
     users: List[Dict[str, Any]] = []
 
     for i in range(1, n_users + 1):
         first, last = random_full_name(rng)
-        node_id     = _create_ad_user(i, first, last, domain, run_id, rng, current_time, config)
-
-        # Retrieve properties we stored
-        upn     = make_upn_ad(first, last, i, domain["fqdn"])
-        enabled = rng.randint(1, 100) <= config["User"].get("enabled", 90)  # re-sample for record
+        props       = _create_ad_user(i, first, last, domain, run_id, rng, current_time, config)
 
         users.append({
-            "id":       node_id,
-            "upn":      upn,
-            "enabled":  enabled,
+            "id":       props["id"],
+            "upn":      props["upn"],
+            "enabled":  props["enabled"],
             "domainId": domain["id"],
             "first":    first,
             "last":     last,
@@ -205,7 +199,7 @@ def create_entra_users(
     Generate Entra User nodes for one tenant.
     Returns list of {id, upn, enabled, tenantId}.
     """
-    rng     = random.Random(seed["userSeed"] ^ hash(tenant["id"]) & 0xFFFFFFFF)
+    rng     = sub_rng(seed["userSeed"], tenant["name"])
     n_users = config["User"]["nUsers"]
 
     users: List[Dict[str, Any]] = []
@@ -280,7 +274,6 @@ def create_synced_to_edges(
             entra_id  = det_uuid("synced-user", run_id, ad_user["id"], tenant["id"])
 
             # Only create if not already present
-            from adsynth.hybrid_system.export_writer import get_node_by_id
             if get_node_by_id(entra_id) is None:
                 props = {
                     "id":          entra_id,
@@ -345,10 +338,14 @@ def create_humans(
     # SYNCED_TO hybrid mapping (activates PHS invariant)
     synced_pairs = create_synced_to_edges(all_ad_users, links, config, seed, run_id)
 
-    # U_t per tenant — needed by NHI prior formula N_generic(t)
-    users_per_tenant = {
-        t_id: len(users) for t_id, users in all_entra_users.items()
+    # U_t per tenant, with the synced users — needed by NHI prior formula N_generic(t)
+    tenant_user_ids = {
+        t_id: {u["id"] for u in users} for t_id, users in all_entra_users.items()
     }
+    for _, entra_id in synced_pairs:
+        tenant_id = get_node_by_id(entra_id)["properties"]["tenantId"]
+        tenant_user_ids[tenant_id].add(entra_id)
+    users_per_tenant = {t_id: len(ids) for t_id, ids in tenant_user_ids.items()}
 
     return {
         "ad_users":        all_ad_users,

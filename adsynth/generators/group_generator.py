@@ -19,7 +19,9 @@ from typing import Any, Dict, List
 
 from adsynth.hybrid_system.schema_registry import NodeLabel, RelType, Plane
 from adsynth.hybrid_system.export_writer import add_node, add_edge
-from adsynth.generators.common import det_uuid, rand_uuid, weighted_choice
+from adsynth.generators.common import (
+    USER_BASE_RID, det_uuid, rand_uuid, sub_rng, weighted_choice,
+)
 
 # Group name building blocks (kept domain-agnostic per paper design)
 _DEPARTMENTS = ["IT", "HR", "Finance", "Security", "Dev", "Ops",
@@ -48,9 +50,11 @@ def create_ad_groups(
     Also creates the mandatory 'DOMAIN USERS' group that all AD users join.
     Returns list of {id, name, domainId, is_default}.
     """
-    rng      = random.Random(seed["groupSeed"] ^ hash(domain["id"]) & 0xFFFFFFFF)
+    rng      = sub_rng(seed["groupSeed"], domain["fqdn"])
     n_groups = config["Group"]["nADGroups"]
     fqdn     = domain["fqdn"]
+    # After the last user, because a SID identifies one object
+    base_rid = max(2000, USER_BASE_RID + config["User"]["nUsers"] + 1)
 
     groups: List[Dict[str, Any]] = []
 
@@ -80,7 +84,7 @@ def create_ad_groups(
         right = rng.choice(_ACCESS_RIGHTS)
         name  = _make_ad_group_name(dept, right, i, fqdn)
         gid   = det_uuid("ad-group", run_id, name)
-        gsid  = f"{domain['sid']}-{2000 + i}"
+        gsid  = f"{domain['sid']}-{base_rid + i}"
 
         add_node(NodeLabel.Group, gid, {
             "id":       gid,
@@ -138,7 +142,8 @@ def assign_ad_group_memberships(
 
         # Random security groups
         if domain_groups:
-            n = rng.randint(n_groups_per_user_min, min(n_groups_per_user_max, len(domain_groups)))
+            most = min(n_groups_per_user_max, len(domain_groups))
+            n = rng.randint(min(n_groups_per_user_min, most), most)
             for g in rng.sample(domain_groups, n):
                 add_edge(RelType.MEMBER_OF, user["id"], g["id"])
                 edges_added += 1
@@ -162,7 +167,7 @@ def create_entra_groups(
     (matching ADSynth az_default_groups.py convention).
     Returns list of {id, name, tenantId, is_privileged, is_default}.
     """
-    rng      = random.Random(seed["groupSeed"] ^ hash(tenant["id"]) & 0xFFFFFFFF)
+    rng      = sub_rng(seed["groupSeed"], tenant["name"])
     n_groups = config["Group"]["nEntraGroups"]
     groups: List[Dict[str, Any]] = []
 

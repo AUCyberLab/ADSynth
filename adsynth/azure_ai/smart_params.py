@@ -5,11 +5,11 @@ from dotenv import load_dotenv
 
 class SmartParameterGenerator:
     def __init__(self):
-        # Load .env file from the root directory
-        env_path = os.path.join(os.path.dirname(os.path.dirname(__file__)), '.env')
-        load_dotenv(env_path)
+        # Load .env file from the root directory, or from the folder adsynth
+        package_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        for folder in (os.path.dirname(package_dir), package_dir):
+            load_dotenv(os.path.join(folder, '.env'))
         
-        # Debug: Print if variables are loaded
         api_key = os.getenv("AZURE_OPENAI_API_KEY")
         endpoint = os.getenv("AZURE_OPENAI_ENDPOINT")
         
@@ -21,7 +21,6 @@ class SmartParameterGenerator:
             print("AZURE_OPENAI_ENDPOINT not found in environment")
             raise ValueError("Missing Azure OpenAI endpoint")
         
-        print(f"API Key loaded: {api_key[:10]}...")
         print(f"Endpoint loaded: {endpoint}")
         
         self.client = AzureOpenAI(
@@ -85,10 +84,6 @@ class SmartParameterGenerator:
                         if subkey in params[key] and isinstance(params[key][subkey], list):
                             params[key][subkey] = params[key][subkey][0] if params[key][subkey] else 0
             
-            # Add ACLPrivilegedPercentage if missing
-            if "ACLs" in params and "ACLPrivilegedPercentage" not in params["ACLs"]:
-                params["ACLs"]["ACLPrivilegedPercentage"] = 5
-            
             # CRITICAL: Round all Azure count fields to integers (AI sometimes generates decimals)
             azure_int_fields = [
                 ("AZUser", "nUsers"),
@@ -110,12 +105,11 @@ class SmartParameterGenerator:
             # Ensure Azure parameters have proper structure (but don't override AI values)
             if "AZUser" not in params:
                 print("Warning: No Azure parameters generated, adding minimal defaults")
-                params["AZTenant"] = {"nTenants": 1}
                 params["AZSubscription"] = {"nSubscriptions": 1}
                 params["AZUser"] = {"nUsers": 50, "enabled": 90}
-                params["AZGroup"] = {"nGroups": 10, "nDefaultGroups": 2, "nMembersPerGroup": [1, 10]}
+                params["AZGroup"] = {"nGroups": 10, "nMembersPerGroup": [1, 10]}
                 params["AZServicePrincipal"] = {"nServicePrincipals": 5}
-                params["AZApp"] = {"nApplications": 5, "nDefaultApplications": 1, "spAssignmentProbability": 80}
+                params["AZApp"] = {"nApplications": 5, "spAssignmentProbability": 80}
                 params["AZRole"] = {
                     "nRoles": 3,
                     "defaultRoles": ["Global Administrator", "Contributor", "Reader"],
@@ -124,7 +118,7 @@ class SmartParameterGenerator:
                     "assignChanceServicePrincipals": 100
                 }
                 params["AZManagementGroup"] = {"nManagementGroups": 2, "subscriptionsPerGroup": [1, 3]}
-                params["AZKeyVault"] = {"nKeyVaults": 3, "accessPolicyProbability": 20}
+                params["AZKeyVault"] = {"nKeyVaults": 3}
                 params["AZVM"] = {"nVMs": 5, "enabled": 90}
                 params["AZMisconfig"] = {
                     "overprivileged_users": 10,
@@ -329,13 +323,13 @@ Required format:
     },
     "ACLs": {
         "ACLPrincipalsPercentage": <10-35>,
-        "ACLPrivilegedPercentage": 5,
         "ACLsProbability": {
             "GenericAll": <1-15>,
             "GenericWrite": <1-20>,
             "WriteOwner": <1-20>,
             "WriteDacl": <1-20>,
-            "AddMember": <1-35>,
+            "AddMember": <1-20>,
+            "AddSelf": <1-20>,
             "ForceChangePassword": <1-20>,
             "AllExtendedRights": <1-15>
         }
@@ -394,9 +388,6 @@ Required format:
     "convert_to_directed_graphs": 0,
     "seed": 1,
     
-    "AZTenant": {
-        "nTenants": 1
-    },
     "AZSubscription": {
         "nSubscriptions": <1-5_based_on_org_size>
     },
@@ -406,7 +397,6 @@ Required format:
     },
     "AZGroup": {
         "nGroups": <0.1-0.2_times_azure_users>,
-        "nDefaultGroups": 2,
         "nMembersPerGroup": [<min>, <max_based_on_users>]
     },
     "AZServicePrincipal": {
@@ -414,7 +404,6 @@ Required format:
     },
     "AZApp": {
         "nApplications": <same_as_service_principals>,
-        "nDefaultApplications": 1,
         "spAssignmentProbability": <70-90>
     },
     "AZRole": {
@@ -429,8 +418,7 @@ Required format:
         "subscriptionsPerGroup": [1, <2-5>]
     },
     "AZKeyVault": {
-        "nKeyVaults": <0.01-0.08_times_azure_users>,
-        "accessPolicyProbability": <15-30>
+        "nKeyVaults": <0.01-0.08_times_azure_users>
     },
     "AZVM": {
         "nVMs": <0.05-0.15_times_azure_users>,
@@ -485,7 +473,7 @@ CRITICAL: Generate Azure parameters that reflect the organization's cloud strate
                 "Tier_1_Servers", "Admin", "nonACLs", "nodeMisconfig", 
                 "nLocations", "convert_to_directed_graphs", "seed",
                 # Azure sections
-                "AZTenant", "AZSubscription", "AZUser", "AZGroup", 
+                "AZSubscription", "AZUser", "AZGroup", 
                 "AZServicePrincipal", "AZApp", "AZRole", "AZManagementGroup",
                 "AZKeyVault", "AZVM", "AZMisconfig"
             ]

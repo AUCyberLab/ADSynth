@@ -12,7 +12,7 @@ from adsynth.helpers.debug import log
 from adsynth.utils.domains import get_domain_dn
 from adsynth.utils.gpos import get_gpos_container_dn
 from adsynth.utils.ous import get_ou_dn
-from adsynth.utils.principals import get_cn, get_sid_from_rid
+from adsynth.utils.principals import get_cn
 from adsynth.utils.time import generate_timestamp
 from adsynth.utils.users import get_user_timestamp, generate_sid_history
 from adsynth.utils.boolean import generate_boolean_value
@@ -20,7 +20,7 @@ from adsynth.utils.parameters import get_dict_param_value, get_perc_param_value,
 from adsynth.entities.users import get_guest_user, get_default_account, get_administrator_user, get_krbtgt_user,\
     get_forest_user_sid_list
 from adsynth.adsynth_templates.default_config import get_complementary_value
-from adsynth.DATABASE import ADMIN_USERS, COMPUTERS, DISABLED_USERS, DISTRIBUTION_GROUPS, ENABLED_USERS, FOLDERS, KERBEROASTABLES, LOCAL_ADMINS, SECURITY_GROUPS, node_operation, edge_operation, get_node_index, ridcount
+from adsynth.DATABASE import ADMIN_USERS, COMPUTERS, DISABLED_USERS, DISTRIBUTION_GROUPS, ENABLED_USERS, FOLDERS, KERBEROASTABLES, LOCAL_ADMINS, SECURITY_GROUPS, node_operation, edge_operation, get_node_index, next_free_sid
 from adsynth.DATABASE import RUN_ID
 
 def create_admin_groups(domain_name, domain_sid, nTiers):
@@ -94,13 +94,12 @@ def generate_users(domain_name, domain_sid, num_nodes, current_time, first_names
             sidhistory_perc, get_complementary_value(sidhistory_perc))
         pwdlastset = get_user_timestamp(current_time, enabled)
         lastlogon = get_user_timestamp(current_time, enabled)
-        objectsid = get_sid_from_rid(ridcount[0], domain_sid)
+        objectsid = next_free_sid(domain_sid)
 
         # New properties
         savedcredentials = generate_boolean_value(
             savedcredentials_perc, get_complementary_value(savedcredentials_perc))
 
-        ridcount[0] += 1
         keys = ["domain", "objectid", "labels", "displayname", "name", "enabled", "pwdlastset", "lastlogon", "lastlogontimestamp",
                   "highvalue", "dontreqpreauth", "hasspn", "passwordnotreqd", "pwdneverexpires", "sensitive", "serviceprincipalnames",
                   "sidhistory", "unconstraineddelegation", "description", "admincount", "savedcredentials","plane", "runId"]
@@ -180,7 +179,7 @@ def generate_computers(domain_name, domain_sid, num_nodes, computers, current_ti
             exploitable = False
 
         computer_property = {
-            'id': get_sid_from_rid(ridcount[0], domain_sid),
+            'id': next_free_sid(domain_sid),
             'props': {
                 'name': comp_name,
                 'operatingsystem': os,
@@ -196,8 +195,6 @@ def generate_computers(domain_name, domain_sid, num_nodes, computers, current_ti
                 'exploitable': exploitable
             }
         }
-
-        ridcount[0] += 1
 
         # Create a Computer
         keys = [i for i in computer_property['props']]
@@ -240,7 +237,7 @@ def generate_dcs(domain_name, domain_sid, domain_dn, dcou, current_time, paramet
     for i in range(2):
         comp_name = get_computer_name(f"LABDC{i}", domain_name)
         group_name = cn("DOMAIN CONTROLLERS", domain_name)
-        sid = get_sid_from_rid(ridcount[0], domain_sid)
+        sid = next_free_sid(domain_sid)
         enabled = generate_boolean_value(enabled_perc, get_complementary_value(enabled_perc))
         has_laps = generate_boolean_value(has_laps_perc, get_complementary_value(has_laps_perc))
         os = random.choice(os_list)
@@ -268,7 +265,6 @@ def generate_dcs(domain_name, domain_sid, domain_dn, dcou, current_time, paramet
             'creddump': creddump,
             'exploitable': exploitable
         }
-        ridcount[0] += 1
         dc_properties_list.append(dc_properties)
 
         # Extract properties
@@ -338,7 +334,7 @@ def generate_main_dc(domain_name, domain_sid, domain_dn, dcou, current_time, par
     ou_dn = get_ou_dn("Domain Controllers", domain_dn)
     comp_name = get_computer_name("MAINDC", domain_name)
     group_name = cn("DOMAIN CONTROLLERS", domain_name)
-    sid = get_sid_from_rid(ridcount[0], domain_sid)
+    sid = next_free_sid(domain_sid)
     has_laps_perc = get_perc_param_value("DC", "haslaps", parameters)
     has_laps = generate_boolean_value(has_laps_perc, get_complementary_value(has_laps_perc))
 
@@ -365,7 +361,6 @@ def generate_main_dc(domain_name, domain_sid, domain_dn, dcou, current_time, par
         'creddump': creddump,
         'exploitable': exploitable
     }
-    ridcount[0] += 1
     dc_properties_list.append(dc_properties)
     
     sid=sid

@@ -41,19 +41,23 @@
 # (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
+import copy
+
 from adsynth.templates.groups import STANDARD_GROUPS
+from adsynth.utils.domains import get_domain_dn
 
 
-def get_forest_default_groups_list(domain_name, domain_sid, old_domain_name):
-    groups_list = STANDARD_GROUPS
+def get_forest_default_groups_list(domain_name, domain_sid):
+    # We fill in a copy, because the next graph may have another domain name
+    groups_list = copy.deepcopy(STANDARD_GROUPS)
     for group in groups_list:
-        group = set_group_attributes(group, domain_name, domain_sid, old_domain_name)
+        group = set_group_attributes(group, domain_name, domain_sid)
     return groups_list
 
 
-def get_forest_default_group_members_list(domain_name, domain_sid, old_domain_name):
+def get_forest_default_group_members_list(domain_name, domain_sid):
     forest_members_list = []
-    groups_list = get_forest_default_groups_list(domain_name, domain_sid, old_domain_name)
+    groups_list = get_forest_default_groups_list(domain_name, domain_sid)
     for group in groups_list:
         domain_members_list = group["Members"]
         for member in domain_members_list:
@@ -77,30 +81,16 @@ def get_forest_default_group_members_list(domain_name, domain_sid, old_domain_na
     return forest_members_list
 
 
-def set_group_attributes(group, domain_name, domain_sid, old_domain_name):
-    # TODO add old_sid
-    domain_name_splitted = str(domain_name).split(".")
-    if old_domain_name is not None:
-        old_domain_name_splitted = str(old_domain_name).split(".")
-        group["Properties"]["name"] = str(group["Properties"]["name"]).replace(str(old_domain_name), str(domain_name).upper())
-    else:
-        group["Properties"]["name"] = str(group["Properties"]["name"]).replace("DOMAIN_NAME.DOMAIN_SUFFIX", str(domain_name).upper())
+def set_group_attributes(group, domain_name, domain_sid):
+    group["Properties"]["name"] = str(group["Properties"]["name"]).replace("DOMAIN_NAME.DOMAIN_SUFFIX", str(domain_name).upper())
     try:
         group["Properties"]["domain"] = str(domain_name).upper()
     except KeyError:
         pass
-    if old_domain_name is not None:
-        group["ObjectIdentifier"] = str(group["ObjectIdentifier"]).replace(str(old_domain_name).upper(), str(domain_name).upper())
-    else:
-        group["ObjectIdentifier"] = str(group["ObjectIdentifier"]).replace("DOMAIN_NAME.DOMAIN_SUFFIX", str(domain_name).upper())
+    group["ObjectIdentifier"] = str(group["ObjectIdentifier"]).replace("DOMAIN_NAME.DOMAIN_SUFFIX", str(domain_name).upper())
     group["ObjectIdentifier"] = str(group["ObjectIdentifier"]).replace("DOMAIN_SID", domain_sid)
     try:
-        if old_domain_name is not None:
-            group["Properties"]["distinguishedname"] = str(group["Properties"]["distinguishedname"]).replace(str(old_domain_name_splitted[1]).upper(), str(domain_name_splitted[1]).upper())
-            group["Properties"]["distinguishedname"] = str(group["Properties"]["distinguishedname"]).replace(str(old_domain_name_splitted[0]).upper(), str(domain_name_splitted[0]).upper())
-        else:
-            group["Properties"]["distinguishedname"] = str(group["Properties"]["distinguishedname"]).replace("DOMAIN_SUFFIX", str(domain_name_splitted[1]).upper())
-            group["Properties"]["distinguishedname"] = str(group["Properties"]["distinguishedname"]).replace("DOMAIN_NAME", str(domain_name_splitted[0]).upper())
+        group["Properties"]["distinguishedname"] = str(group["Properties"]["distinguishedname"]).replace("DC=DOMAIN_NAME,DC=DOMAIN_SUFFIX", get_domain_dn(str(domain_name).upper()))
     except KeyError:
         pass
     return group

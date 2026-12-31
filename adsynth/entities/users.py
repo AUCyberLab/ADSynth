@@ -41,7 +41,10 @@
 # (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
+import copy
+
 from adsynth.templates.users import GUEST_USER, DEFAULT_ACCOUNT, ADMINISTRATOR, KRBTGT
+from adsynth.utils.domains import get_domain_dn
 
 def get_guest_user(domain_name, domain_sid): 
     return set_user_attributes(GUEST_USER, domain_name, domain_sid)
@@ -60,12 +63,12 @@ def get_krbtgt_user(domain_name, domain_sid):
 
 
 def set_user_attributes(user, domain_name, domain_sid):
-    domain_name_splitted = str(domain_name).split(".")
+    # We fill in a copy, because the next graph may have another domain name
+    user = copy.deepcopy(user)
     user["Properties"]["name"] = str(user["Properties"]["name"]).replace("DOMAIN_NAME.DOMAIN_SUFFIX", str(domain_name).upper())
     user["Properties"]["domain"] = str(domain_name).upper()
     user["ObjectIdentifier"] = str(user["ObjectIdentifier"]).replace("DOMAIN_SID", domain_sid)
-    user["Properties"]["distinguishedname"] = str(user["Properties"]["distinguishedname"]).replace("DOMAIN_SUFFIX", str(domain_name_splitted[1]).upper())
-    user["Properties"]["distinguishedname"] = str(user["Properties"]["distinguishedname"]).replace("DOMAIN_NAME", str(domain_name_splitted[0]).upper())
+    user["Properties"]["distinguishedname"] = str(user["Properties"]["distinguishedname"]).replace("DC=DOMAIN_NAME,DC=DOMAIN_SUFFIX", get_domain_dn(str(domain_name).upper()))
     return user
 
 

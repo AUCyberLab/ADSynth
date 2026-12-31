@@ -48,9 +48,9 @@ from adsynth.adsynth_templates.default_config import DEFAULT_CONFIGURATIONS
 
 
 def get_data_path():
-    # return os.path.expanduser("~") + "/.adsynth/data/"
-    print(os.getcwd())
-    return os.getcwd() + "/data/"
+    # The folder data/ beside the package, whatever the working directory is
+    package_path = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    return os.path.join(os.path.dirname(package_path), "data") + "/"
 
 
 def get_names_pool():

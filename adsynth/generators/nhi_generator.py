@@ -10,6 +10,7 @@ Paper §5.5 — N_generic(t) formula:
   Split: cloud 55% / on-prem 45%
   Cloud:   70% ServicePrincipal, 30% ManagedIdentity
   On-prem: 100% AutomationAccount
+  A number in the section NonHumanIdentity of Θ replaces a count.
 
 Paper §5.5 — Cross-tenant shared services pool:
   N_cross = floor(0.03 · sum_t(N_generic(t)))
@@ -56,12 +57,14 @@ def n_generic(u_t: int) -> int:
 # Hygiene helpers  (Appendix B.6)
 # 
 
-def _sample_owner_type(rng: random.Random, posture: str) -> str:
+def _sample_owner_type(rng: random.Random, posture: str, nhi_cfg: Dict[str, Any]) -> str:
     """
-    ownerType distribution adjusted by tenant posture.
-    Poor posture → more Unknown (governance gap realism).
+    ownerType distribution from Θ if it has one, otherwise adjusted by tenant
+    posture. Poor posture → more Unknown (governance gap realism).
     """
-    if posture == "good":
+    if nhi_cfg["ownerTypeDistribution"]:
+        dist = nhi_cfg["ownerTypeDistribution"]
+    elif posture == "good":
         dist = {"Team": 75, "System": 20, "Unknown": 5}
     elif posture == "average":
         dist = {"Team": 65, "System": 22, "Unknown": 13}
@@ -70,8 +73,8 @@ def _sample_owner_type(rng: random.Random, posture: str) -> str:
     return weighted_choice(rng, dist)
 
 
-def _sample_lifecycle(rng: random.Random) -> str:
-    return weighted_choice(rng, {"LongLived": 75, "Ephemeral": 25})
+def _sample_lifecycle(rng: random.Random, nhi_cfg: Dict[str, Any]) -> str:
+    return weighted_choice(rng, nhi_cfg["lifecycleDistribution"])
 
 
 def _sample_rotation_cadence(rng: random.Random, posture: str) -> int:
@@ -115,11 +118,12 @@ def _create_service_principal(
     tenant: Dict[str, Any],
     run_id: str,
     rng: random.Random,
+    nhi_cfg: Dict[str, Any],
     is_cross_tenant: bool = False,
 ) -> str:
     posture  = tenant.get("posture", "average")
-    owner    = _sample_owner_type(rng, posture)
-    lc       = _sample_lifecycle(rng)
+    owner    = _sample_owner_type(rng, posture, nhi_cfg)
+    lc       = _sample_lifecycle(rng, nhi_cfg)
     rotation = _sample_rotation_cadence(rng, posture)
     priv     = _sample_privilege_tier(rng, posture)
     app_id   = rand_uuid(rng)
@@ -158,13 +162,14 @@ def _create_managed_identity(
     tenant: Dict[str, Any],
     run_id: str,
     rng: random.Random,
+    nhi_cfg: Dict[str, Any],
 ) -> str:
     posture  = tenant.get("posture", "average")
-    owner    = _sample_owner_type(rng, posture)
-    lc       = _sample_lifecycle(rng)
+    owner    = _sample_owner_type(rng, posture, nhi_cfg)
+    lc       = _sample_lifecycle(rng, nhi_cfg)
     rotation = _sample_rotation_cadence(rng, posture)
     priv     = _sample_privilege_tier(rng, posture)
-    mi_type  = weighted_choice(rng, {"SystemAssigned": 70, "UserAssigned": 30})
+    mi_type  = weighted_choice(rng, nhi_cfg["miTypeDistribution"])
 
     nid = det_uuid("mi", run_id, tenant["id"], str(index))
     add_node(NodeLabel.ManagedIdentity, nid, {
@@ -193,16 +198,15 @@ def _create_automation_account(
     domain: Dict[str, Any],
     run_id: str,
     rng: random.Random,
+    nhi_cfg: Dict[str, Any],
 ) -> str:
     # AutomationAccounts are on-prem or hybrid — use domain posture if available
     posture  = "average"
-    owner    = _sample_owner_type(rng, posture)
-    lc       = _sample_lifecycle(rng)
+    owner    = _sample_owner_type(rng, posture, nhi_cfg)
+    lc       = _sample_lifecycle(rng, nhi_cfg)
     rotation = _sample_rotation_cadence(rng, posture)
     priv     = _sample_privilege_tier(rng, posture)
-    kind     = weighted_choice(rng, {
-        "service": 40, "scheduled-task": 30, "deployment": 20, "script": 10
-    })
+    kind     = weighted_choice(rng, nhi_cfg["automationKindDistribution"])
 
     nid = det_uuid("aa", run_id, domain["id"], str(index))
     add_node(NodeLabel.AutomationAccount, nid, {
@@ -231,6 +235,7 @@ def _create_cross_tenant_pool(
     tenants: List[Dict[str, Any]],
     run_id: str,
     rng: random.Random,
+    nhi_cfg: Dict[str, Any],
 ) -> List[str]:
     """
     N_cross = floor(0.03 · total_generic)
@@ -249,6 +254,7 @@ def _create_cross_tenant_pool(
             tenant=parent_tenant,
             run_id=run_id,
             rng=rng,
+            nhi_cfg=nhi_cfg,
             is_cross_tenant=True,
         )
         ids.append(nid)
@@ -286,6 +292,7 @@ def create_non_humans(
     }
     """
     rng = random.Random(seed.get("nhSeed", seed["globalSeed"] ^ 0xFF))
+    nhi_cfg = config["NonHumanIdentity"]
 
     sp_by_tenant:  Dict[str, List[str]] = {}
     mi_by_tenant:  Dict[str, List[str]] = {}
@@ -304,29 +311,37 @@ def create_non_humans(
         n_sp = round(n_cloud * 0.70)
         n_mi = n_cloud - n_sp
 
+        # Fixed counts from Θ
+        if nhi_cfg["nServicePrincipals"] is not None:
+            n_sp = nhi_cfg["nServicePrincipals"]
+        if nhi_cfg["nManagedIdentities"] is not None:
+            n_mi = nhi_cfg["nManagedIdentities"]
+
         sp_ids: List[str] = []
         for i in range(n_sp):
-            sp_ids.append(_create_service_principal(i, tenant, run_id, rng))
+            sp_ids.append(_create_service_principal(i, tenant, run_id, rng, nhi_cfg))
         sp_by_tenant[tenant["id"]] = sp_ids
 
         mi_ids: List[str] = []
         for i in range(n_mi):
-            mi_ids.append(_create_managed_identity(i, tenant, run_id, rng))
+            mi_ids.append(_create_managed_identity(i, tenant, run_id, rng, nhi_cfg))
         mi_by_tenant[tenant["id"]] = mi_ids
 
     # On-prem: distribute AutomationAccounts across domains
     # Total on-prem = sum of 45% per tenant, spread across domains
     n_onprem_total = round(total_generic * 0.45)
     n_per_domain   = max(1, n_onprem_total // max(1, len(domains)))
+    if nhi_cfg["nAutomationAccounts"] is not None:
+        n_per_domain = nhi_cfg["nAutomationAccounts"]
 
     for domain in domains:
         aa_ids: List[str] = []
         for i in range(n_per_domain):
-            aa_ids.append(_create_automation_account(i, domain, run_id, rng))
+            aa_ids.append(_create_automation_account(i, domain, run_id, rng, nhi_cfg))
         aa_by_domain[domain["id"]] = aa_ids
 
     # Cross-tenant pool
-    cross_pool = _create_cross_tenant_pool(total_generic, tenants, run_id, rng)
+    cross_pool = _create_cross_tenant_pool(total_generic, tenants, run_id, rng, nhi_cfg)
 
     return {
         "service_principals":  sp_by_tenant,

@@ -1,6 +1,6 @@
 
 import math
-from adsynth.DATABASE import ADMIN_USERS, DISABLED_USERS, ENABLED_USERS, FOLDERS, NODE_GROUPS, NODES, PAW_TIERS, S_TIERS, S_TIERS_LOCATIONS, SECURITY_GROUPS, WS_TIERS, WS_TIERS_LOCATIONS, edge_operation, get_node_index, node_operation, ridcount
+from adsynth.DATABASE import ADMIN_USERS, DISABLED_USERS, ENABLED_USERS, FOLDERS, NODE_GROUPS, NODES, PAW_TIERS, S_TIERS, SECURITY_GROUPS, WS_TIERS, edge_operation, get_node_index, next_free_sid, node_operation
 from adsynth.adsynth_templates.servers import T1_SERVERS
 from adsynth.entities.acls import cn
 from adsynth.helpers.distinguished_names import add_dn
@@ -10,7 +10,6 @@ from adsynth.adsynth_templates.default_config import get_complementary_value
 from adsynth.templates.groups import get_departments_list
 from adsynth.utils.boolean import generate_boolean_value
 from adsynth.utils.parameters import get_dict_param_value, get_perc_param_value
-from adsynth.utils.principals import get_sid_from_rid
 import random
 import copy
 
@@ -78,7 +77,6 @@ def place_servers_in_tiers(domain_name, domain_sid, parameters, Servers, nTiers)
             l = random.choice(locations)
             parent_name = f"T{tier} Servers {l}"
             ous_dn = [f"Tier {tier}", f"T{tier} Servers", parent_name]
-            S_TIERS_LOCATIONS[tier][l].append(comp)
         
         # Add/Update distinguished name
         add_dn(domain_name, comp, "Computer", ous_dn)
@@ -97,7 +95,6 @@ def place_workstations_in_tiers(domain_name, domain_sid, Workstations, misconfig
             l = random.choice(locations)
             if object_type == "Computer":
                 WS_TIERS[tier].append(obj)
-                WS_TIERS_LOCATIONS[tier][l].append(obj)
 
             sub_list = [obj]
             parent_name = f"T{tier} Workstations {l}"
@@ -116,8 +113,7 @@ def place_admin_users_in_tiers(domain_name, domain_sid, nTiers, admin, misconfig
         # Create an admin user
         user = cn(f"T{i} DEFAULT ADMIN USER", domain_name) 
         ADMIN_USERS[i].append(user)
-        guid = get_sid_from_rid(ridcount[0], domain_sid)
-        ridcount[0] += 1
+        guid = next_free_sid(domain_sid)
 
         keys = ["domain", "name", "objectid", "labels", "highvalue"]
         values = [domain_name, user, guid, "User", True]
@@ -247,7 +243,7 @@ def nest_groups(domain_name, parameters):
 
             # Condition check
             if num_nest > len(department_groups):
-                num_nest = random.randrange(1, len(department_groups))
+                num_nest = random.randrange(1, max(2, len(department_groups)))
 
             # Sample groups to nest
             nesting_groups = random.sample(department_groups, num_nest)
@@ -257,7 +253,7 @@ def nest_groups(domain_name, parameters):
             props = ["isacl"]
             values = [False]
             for to_nest_group in nesting_groups:
-                if not to_nest_group == g:
-                    start_index = g
-                    end_index = get_node_index(to_nest_group + "_Group", "name")
+                start_index = g
+                end_index = get_node_index(to_nest_group + "_Group", "name")
+                if end_index != start_index: # A group is not a member of itself
                     edge_operation(start_index, end_index, rel_type, props, values)

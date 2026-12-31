@@ -1,168 +1,151 @@
 """
 adsynth/hybrid_system/invariant_validators.py
 =============================================
-Semantic invariant validators — updated to read from the original
-DATABASE.py data store (NODES, EDGES) instead of the parallel
-export_writer.py (HYBRID_NODES, HYBRID_EDGES).
+Semantic invariant validators for a hybrid graph (paper Appendix A.3).
 
-Logic is identical to the original invariant_validators.py.
-Only the data source references changed.
+ADSynth has two graph stores with different formats: DATABASE.py, which the
+interactive commands fill, and export_writer.py, which run.py fills. The
+caller passes the nodes and edges of the graph, in either format. Without
+arguments, the functions read the store of run.py.
+
+The checks read only the graph itself and none of the tracking structures of
+the generators, so they also find an object that a generator lost.
 
 Invariants:
-  I1 — Per-link SyncIdentity: every SYNC_LINK has exactly one SyncIdentity
-       with SERVICES_LINK, SYNCS_TO, and RUNS_ON(EntraConnect)
-  I2 — PTA: every PTA-mode tenant has a PTAAgent server + HAS_PTA_AGENT edge
-  I3 — ADFS: every ADFS-mode link has IS_FEDERATED_WITH + ADFS server
-  I4 — PHS: SyncIdentity with syncMode PHS/Mixed exists + SYNCED_TO edges present
+  I1 — Per-link SyncIdentity: the graph has at least one SYNC_LINK, and every
+       SYNC_LINK has a valid syncMode and exactly one SyncIdentity with
+       SERVICES_LINK, SYNCS_TO, and RUNS_ON(EntraConnect)
+  I2 — PTA: the tenant of every PTA or Mixed link has a HAS_PTA_AGENT edge
+       to a PTAAgent server of the same domain and tenant
+  I3 — ADFS: every ADFS or Mixed link has IS_FEDERATED_WITH + an ADFS server
+       of the same domain and tenant
+  I4 — PHS: the SyncIdentity of every PHS or Mixed link has syncMode PHS or
+       Mixed, and a SYNCED_TO edge leads from a user of the domain to a user
+       of the tenant if the domain has enabled users
 """
 
+from collections import defaultdict
 from typing import Any, Dict, List, Optional
 
-from adsynth.DATABASE import (
-    NODES, EDGES,
-    SYNC_LINKS, SYNC_IDENTITY_NODES,
-    TENANT_HYBRID_MODE,
-    PTA_AGENT_NODES, ADFS_SERVER_NODES,
-)
+from adsynth.hybrid_system.export_writer import HYBRID_EDGES, HYBRID_NODES
+from adsynth.hybrid_system.schema_registry import VALID_SYNC_MODES
 
 
 # ============================================================
-# Internal helpers — read from NODES / EDGES
+# One view of a graph in either format
 # ============================================================
 
-def _nodes_by_label(label: str) -> List[Dict[str, Any]]:
-    return [n for n in NODES if n["labels"] and n["labels"][-1] == label]
+class GraphView:
+    """
+    The parts of a graph that the checks need.
 
+    In the format of run.py, "id" is the identifier of a node, and an edge has
+    "relType" and the two identifiers. In the format of the interactive
+    commands, "id" is a running number, the identifier is the property
+    "objectid", and an edge has "label" and one object for each end.
+    """
 
-def _edges_by_type(rel_type: str) -> List[Dict[str, Any]]:
-    return [e for e in EDGES if e.get("label") == rel_type]
+    def __init__(self,
+                 nodes: Optional[List[Dict[str, Any]]] = None,
+                 edges: Optional[List[Dict[str, Any]]] = None):
+        if nodes is None or edges is None:
+            nodes, edges = HYBRID_NODES, HYBRID_EDGES
 
+        self.key = {}                              # node id -> identifier
+        self.tenant_of = {}                        # node id -> identifier of its tenant
+        self.sync_identities = defaultdict(list)   # linkKey -> [(node id, syncMode)]
+        self.servers = defaultdict(list)           # serverRole -> [node]
+        self.domain_of = {}                        # node id of an AD user -> identifier of its domain
+        self.domains_with_users = set()            # identifiers of the domains with enabled AD users
+        self.edges = defaultdict(set)              # edge type -> {(start id, end id)}
+        self.sync_links = []                       # [(domain id, tenant id, syncMode)]
 
-def _edge_exists(rel_type: str, start_id: str, end_id: str) -> bool:
-    for e in EDGES:
-        if (e.get("label") == rel_type
-                and e.get("start", {}).get("id") == start_id
-                and e.get("end", {}).get("id") == end_id):
-            return True
-    return False
+        interactive = any(isinstance(edge["start"], dict) for edge in edges[:1])
+        domain_ids = {}                            # name of a domain -> its identifier
+        ad_users = []
 
+        for node in nodes:
+            node_id, props = node["id"], node["properties"]
+            label = next((l for l in node["labels"] if l != "Base"), "")
+            self.key[node_id] = props.get("objectid") if interactive else node_id
+            self.tenant_of[node_id] = props.get("tenantId") or props.get("tenantid")
 
-def _get_node_by_objectid(objectid: str) -> Optional[Dict[str, Any]]:
-    for n in NODES:
-        if n["properties"].get("objectid") == objectid:
-            return n
-    return None
+            if label == "SyncIdentity":
+                self.sync_identities[props.get("linkKey")].append((node_id, props.get("syncMode")))
+            if props.get("serverRole"):
+                self.servers[props["serverRole"]].append(node)
+            if label in ("Domain", "ADDomain"):
+                domain_ids[str(props.get("name")).upper()] = self.key[node_id]
+            if label == "User" and props.get("plane") != "Entra":
+                ad_users.append((node_id, props))
 
+        for node_id, props in ad_users:
+            domain = props.get("domainId") or domain_ids.get(str(props.get("domain")).upper())
+            self.domain_of[node_id] = domain
+            if props.get("enabled", True):
+                self.domains_with_users.add(domain)
 
-def _get_node_by_index(idx: int) -> Optional[Dict[str, Any]]:
-    if 0 <= idx < len(NODES):
-        return NODES[idx]
-    return None
+        for edge in edges:
+            if interactive:
+                rel_type, start, end = edge["label"], edge["start"]["id"], edge["end"]["id"]
+            else:
+                rel_type, start, end = edge["relType"], edge["start"], edge["end"]
+            self.edges[rel_type].add((start, end))
+            if rel_type == "SYNC_LINK":
+                self.sync_links.append((start, end, edge["properties"].get("syncMode")))
 
+    def link_key(self, domain_id: str, tenant_id: str) -> str:
+        return f"{self.key.get(domain_id)}->{self.key.get(tenant_id)}"
 
-def _neo4j_id_of(node: Dict[str, Any]) -> str:
-    """Return the Neo4j internal id string used in edge start/end."""
-    return node.get("id", "")
+    def links_with_mode(self, *modes: str) -> List[tuple]:
+        return [(d, t) for d, t, mode in self.sync_links if mode in modes]
 
 
 # ============================================================
 # Invariant I1 — Per-link SyncIdentity
 # ============================================================
 
-def check_sync_identity_invariant() -> List[str]:
+def check_sync_identity_invariant(graph: Optional[GraphView] = None) -> List[str]:
     """
-    For every SYNC_LINK (domain_name, tenant_id) in SYNC_LINKS:
-      a) Exactly one SyncIdentity with linkKey = "domain_id->tenant_id" exists
-      b) SERVICES_LINK(sync, domain) exists
-      c) SYNCS_TO(sync, tenant) exists
-      d) RUNS_ON(sync, host) where host has serverRole=EntraConnect
+    For every SYNC_LINK(domain, tenant):
+      a) The edge has a valid syncMode
+      b) Exactly one SyncIdentity with linkKey = "domain->tenant" exists
+      c) SERVICES_LINK(sync, domain) exists
+      d) SYNCS_TO(sync, tenant) exists
+      e) RUNS_ON(sync, server) exists for a server with serverRole=EntraConnect
+
+    A graph without any SYNC_LINK is a violation too. An empty graph must not
+    pass as a correct hybrid graph.
     """
+    graph = graph or GraphView()
+    if not graph.sync_links:
+        return ["the graph has no SYNC_LINK edge, so it is not a hybrid graph"]
+
     violations = []
+    entra_connect_ids = {node["id"] for node in graph.servers["EntraConnect"]}
 
-    if not SYNC_LINKS:
-        return []
+    for domain_id, tenant_id, mode in graph.sync_links:
+        link_key = graph.link_key(domain_id, tenant_id)
 
-    # Build set of EntraConnect server neo4j ids
-    ec_neo4j_ids = set()
-    for n in NODES:
-        if (n["labels"] and n["labels"][-1] == "ConnectorHost"
-                and n["properties"].get("serverRole") == "EntraConnect"):
-            ec_neo4j_ids.add(_neo4j_id_of(n))
+        if mode not in VALID_SYNC_MODES:
+            violations.append(f"SYNC_LINK {link_key}: syncMode is {mode!r}")
 
-    for domain_name, tenant_id in SYNC_LINKS:
-        # Get node indices from tracking dict
-        sync_idx = SYNC_IDENTITY_NODES.get((domain_name, tenant_id))
-
-        # (a) SyncIdentity must exist
-        if sync_idx is None:
+        identities = graph.sync_identities.get(link_key, [])
+        if len(identities) != 1:
             violations.append(
-                f"SYNC_LINK({domain_name}, {tenant_id}): "
-                f"no SyncIdentity node in SYNC_IDENTITY_NODES"
+                f"SYNC_LINK {link_key}: {len(identities)} SyncIdentity nodes, expected 1"
             )
-            continue
 
-        sync_node = _get_node_by_index(sync_idx)
-        if sync_node is None:
-            violations.append(
-                f"SYNC_LINK({domain_name}, {tenant_id}): "
-                f"SyncIdentity index {sync_idx} not found in NODES"
-            )
-            continue
-
-        sync_neo4j_id = _neo4j_id_of(sync_node)
-
-        # Find domain node neo4j id
-        domain_node = None
-        for n in NODES:
-            if (n["labels"] and n["labels"][-1] == "Domain"
-                    and n["properties"].get("name", "").upper() == domain_name.upper()):
-                domain_node = n
-                break
-
-        # Find tenant node neo4j id
-        tenant_node = _get_node_by_objectid(tenant_id)
-
-        # (b) SERVICES_LINK(sync -> domain)
-        if domain_node:
-            if not _edge_exists("SERVICES_LINK", sync_neo4j_id,
-                                _neo4j_id_of(domain_node)):
+        for sync_id, _ in identities:
+            if (sync_id, domain_id) not in graph.edges["SERVICES_LINK"]:
+                violations.append(f"SyncIdentity of {link_key}: missing SERVICES_LINK -> domain")
+            if (sync_id, tenant_id) not in graph.edges["SYNCS_TO"]:
+                violations.append(f"SyncIdentity of {link_key}: missing SYNCS_TO -> tenant")
+            if not any(start == sync_id and end in entra_connect_ids
+                       for start, end in graph.edges["RUNS_ON"]):
                 violations.append(
-                    f"SyncIdentity for ({domain_name},{tenant_id}) "
-                    f"missing SERVICES_LINK -> domain"
+                    f"SyncIdentity of {link_key}: not RUNS_ON any EntraConnect server"
                 )
-        else:
-            violations.append(
-                f"SyncIdentity for ({domain_name},{tenant_id}): "
-                f"domain node '{domain_name}' not found in NODES"
-            )
-
-        # (c) SYNCS_TO(sync -> tenant)
-        if tenant_node:
-            if not _edge_exists("SYNCS_TO", sync_neo4j_id,
-                                _neo4j_id_of(tenant_node)):
-                violations.append(
-                    f"SyncIdentity for ({domain_name},{tenant_id}) "
-                    f"missing SYNCS_TO -> tenant"
-                )
-        else:
-            violations.append(
-                f"SyncIdentity for ({domain_name},{tenant_id}): "
-                f"tenant node '{tenant_id}' not found in NODES"
-            )
-
-        # (d) RUNS_ON(sync -> EntraConnect host)
-        runs_on_targets = {
-            e.get("end", {}).get("id")
-            for e in EDGES
-            if e.get("label") == "RUNS_ON"
-            and e.get("start", {}).get("id") == sync_neo4j_id
-        }
-        valid_hosts = runs_on_targets & ec_neo4j_ids
-        if not valid_hosts:
-            violations.append(
-                f"SyncIdentity for ({domain_name},{tenant_id}) "
-                f"not RUNS_ON any EntraConnect server"
-            )
 
     return violations
 
@@ -171,104 +154,44 @@ def check_sync_identity_invariant() -> List[str]:
 # Invariant I2 — PTA mode
 # ============================================================
 
-def check_pta_invariant() -> List[str]:
-    """
-    For every tenant with TENANT_HYBRID_MODE in (PTA, Mixed):
-      a) At least one PTAAgentHost node exists
-      b) HAS_PTA_AGENT(tenant -> pta_host) edge exists
-    """
-    violations = []
-
-    pta_tenants = [
-        t_id for t_id, mode in TENANT_HYBRID_MODE.items()
-        if mode in ("PTA", "Mixed")
+def check_pta_invariant(graph: Optional[GraphView] = None) -> List[str]:
+    """For every PTA or Mixed link: HAS_PTA_AGENT(tenant, PTAAgent server of the link) exists."""
+    graph = graph or GraphView()
+    links_with_agent = {
+        (node["properties"].get("domainId"), tenant_id)
+        for node in graph.servers["PTAAgent"]
+        for tenant_id, end in graph.edges["HAS_PTA_AGENT"] if end == node["id"]
+    }
+    return [
+        f"PTA link {graph.link_key(domain_id, tenant_id)}: "
+        f"no HAS_PTA_AGENT edge from the tenant to a PTAAgent server of the link"
+        for domain_id, tenant_id in graph.links_with_mode("PTA", "Mixed")
+        if (graph.key.get(domain_id), tenant_id) not in links_with_agent
     ]
-
-    for tenant_id in pta_tenants:
-        pta_indices = PTA_AGENT_NODES.get(tenant_id, [])
-
-        if not pta_indices:
-            violations.append(
-                f"PTA tenant '{tenant_id}': "
-                f"no PTAAgentHost nodes in PTA_AGENT_NODES"
-            )
-            continue
-
-        # Check HAS_PTA_AGENT edge exists
-        tenant_node = _get_node_by_objectid(tenant_id)
-        if not tenant_node:
-            violations.append(
-                f"PTA tenant '{tenant_id}': tenant node not found in NODES"
-            )
-            continue
-
-        tenant_neo4j_id = _neo4j_id_of(tenant_node)
-        pta_neo4j_ids = {
-            _neo4j_id_of(NODES[i]) for i in pta_indices
-            if 0 <= i < len(NODES)
-        }
-
-        has_edge = any(
-            e.get("label") == "HAS_PTA_AGENT"
-            and e.get("start", {}).get("id") == tenant_neo4j_id
-            and e.get("end", {}).get("id") in pta_neo4j_ids
-            for e in EDGES
-        )
-
-        if not has_edge:
-            violations.append(
-                f"PTA tenant '{tenant_id}': "
-                f"HAS_PTA_AGENT edge to PTAAgentHost missing"
-            )
-
-    return violations
 
 
 # ============================================================
 # Invariant I3 — ADFS mode
 # ============================================================
 
-def check_adfs_invariant() -> List[str]:
+def check_adfs_invariant(graph: Optional[GraphView] = None) -> List[str]:
     """
-    For every link with TENANT_HYBRID_MODE in (ADFS, Mixed):
-      a) IS_FEDERATED_WITH(domain -> tenant) edge exists
-      b) At least one ADFSServer node exists
+    For every ADFS or Mixed link:
+      a) IS_FEDERATED_WITH(domain, tenant) exists
+      b) A server with serverRole=ADFS exists for the same domain and tenant
     """
+    graph = graph or GraphView()
+    adfs_links = {
+        (node["properties"].get("domainId"), node["properties"].get("tenantId"))
+        for node in graph.servers["ADFS"]
+    }
     violations = []
-
-    adfs_tenants = [
-        t_id for t_id, mode in TENANT_HYBRID_MODE.items()
-        if mode in ("ADFS", "Mixed")
-    ]
-
-    adfs_server_nodes = _nodes_by_label("ADFSServer")
-
-    for tenant_id in adfs_tenants:
-        if not ADFS_SERVER_NODES.get(tenant_id):
-            violations.append(
-                f"ADFS tenant '{tenant_id}': "
-                f"no ADFSServer nodes in ADFS_SERVER_NODES"
-            )
-
-        if not adfs_server_nodes:
-            violations.append(
-                "ADFS mode: no ADFSServer nodes found in NODES"
-            )
-
-        # IS_FEDERATED_WITH edge
-        fed_edges = _edges_by_type("IS_FEDERATED_WITH")
-        tenant_fed = [
-            e for e in fed_edges
-            if e.get("end", {}).get("id") == _neo4j_id_of(
-                _get_node_by_objectid(tenant_id) or {}
-            )
-        ]
-        if not tenant_fed:
-            violations.append(
-                f"ADFS tenant '{tenant_id}': "
-                f"IS_FEDERATED_WITH edge missing"
-            )
-
+    for domain_id, tenant_id in graph.links_with_mode("ADFS", "Mixed"):
+        link_key = graph.link_key(domain_id, tenant_id)
+        if (domain_id, tenant_id) not in graph.edges["IS_FEDERATED_WITH"]:
+            violations.append(f"ADFS link {link_key}: missing IS_FEDERATED_WITH")
+        if (graph.key.get(domain_id), graph.key.get(tenant_id)) not in adfs_links:
+            violations.append(f"ADFS link {link_key}: no ADFS server")
     return violations
 
 
@@ -276,51 +199,29 @@ def check_adfs_invariant() -> List[str]:
 # Invariant I4 — PHS mode
 # ============================================================
 
-def check_phs_invariant() -> List[str]:
+def check_phs_invariant(graph: Optional[GraphView] = None) -> List[str]:
     """
-    For every link with TENANT_HYBRID_MODE in (PHS, Mixed):
-      a) SyncIdentity with syncMode PHS or Mixed exists for that link
-      b) At least one SYNCED_TO edge exists globally
+    For every PHS or Mixed link:
+      a) The SyncIdentity has syncMode PHS or Mixed
+      b) If the domain has enabled users, a SYNCED_TO edge leads from a user of
+         the domain to a user of the tenant
     """
+    graph = graph or GraphView()
+    synced_links = {(graph.domain_of.get(start), graph.tenant_of.get(end))
+                    for start, end in graph.edges["SYNCED_TO"]}
     violations = []
-
-    phs_links = [
-        (d, t) for (d, t) in SYNC_LINKS
-        if TENANT_HYBRID_MODE.get(t) in ("PHS", "Mixed")
-    ]
-
-    if not phs_links:
-        return []
-
-    for domain_name, tenant_id in phs_links:
-        sync_idx = SYNC_IDENTITY_NODES.get((domain_name, tenant_id))
-        if sync_idx is None:
+    for domain_id, tenant_id in graph.links_with_mode("PHS", "Mixed"):
+        link_key = graph.link_key(domain_id, tenant_id)
+        for _, mode in graph.sync_identities.get(link_key, []):
+            if mode not in ("PHS", "Mixed"):
+                violations.append(
+                    f"PHS link {link_key}: SyncIdentity has syncMode {mode!r}, expected PHS or Mixed"
+                )
+        link = (graph.key.get(domain_id), graph.key.get(tenant_id))
+        if link[0] in graph.domains_with_users and link not in synced_links:
             violations.append(
-                f"PHS link ({domain_name},{tenant_id}): "
-                f"SyncIdentity not found"
+                f"PHS link {link_key}: no SYNCED_TO edge from a user of the domain to a user of the tenant"
             )
-            continue
-
-        sync_node = _get_node_by_index(sync_idx)
-        if not sync_node:
-            continue
-
-        mode = sync_node["properties"].get("syncMode", "")
-        if mode not in ("PHS", "Mixed"):
-            violations.append(
-                f"PHS link ({domain_name},{tenant_id}): "
-                f"SyncIdentity has syncMode='{mode}', expected PHS or Mixed"
-            )
-
-    # At least one SYNCED_TO edge must exist if users were generated
-    user_nodes = _nodes_by_label("User")
-    synced_to = _edges_by_type("SYNCED_TO")
-    if user_nodes and not synced_to:
-        violations.append(
-            "PHS mode active but no SYNCED_TO edges found — "
-            "check user sync generation"
-        )
-
     return violations
 
 
@@ -328,20 +229,20 @@ def check_phs_invariant() -> List[str]:
 # Full validation — run all invariants
 # ============================================================
 
-def validate_graph_invariants() -> Dict[str, List[str]]:
+def validate_graph_invariants(nodes: Optional[List[Dict[str, Any]]] = None,
+                              edges: Optional[List[Dict[str, Any]]] = None) -> Dict[str, List[str]]:
     """
-    Run all invariant checks on current NODES / EDGES.
+    Run all invariant checks on a graph, by default the graph of run.py.
     Returns {invariant_name: [violation_strings]}.
     Empty list means the invariant holds.
     """
-    results = {}
-
-    results["I1_sync_identity"] = check_sync_identity_invariant()
-    results["I2_pta_mode"] = check_pta_invariant()
-    results["I3_adfs_mode"] = check_adfs_invariant()
-    results["I4_phs_mode"] = check_phs_invariant()
-
-    return results
+    graph = GraphView(nodes, edges)
+    return {
+        "I1_sync_identity": check_sync_identity_invariant(graph),
+        "I2_pta_mode": check_pta_invariant(graph),
+        "I3_adfs_mode": check_adfs_invariant(graph),
+        "I4_phs_mode": check_phs_invariant(graph),
+    }
 
 
 def print_validation_report(results: Optional[Dict[str, List[str]]] = None) -> bool:
@@ -357,10 +258,6 @@ def print_validation_report(results: Optional[Dict[str, List[str]]] = None) -> b
     print("\n" + "=" * 60)
     print("Semantic Invariant Validation Report")
     print("=" * 60)
-
-    if not results:
-        print("  (no invariants applicable)")
-        return True
 
     for name, violations in results.items():
         status = "PASS" if not violations else "FAIL"

@@ -39,7 +39,7 @@ Using ADSynth in a paper, tool or course? Open an issue or a pull request and we
 
 - Python 3.8+
 - Dependencies in `requirements.txt` (`tabulate`, `neo4j==4.4.10`)
-- Optional: Neo4j 4.x with APOC for graph import; BloodHound CE for visualisation; Azure OpenAI credentials for `smartparams`.
+- Optional: Neo4j 4.x with APOC for graph import; BloodHound CE v8.0.0 or later for visualisation; Azure OpenAI credentials and the packages `openai` and `python-dotenv` for `smartparams`.
 
 ## Installation
 
@@ -83,11 +83,13 @@ $ python run.py --seed 42 --output-dir generated_datasets --run-id my-run
 
 Produces under `generated_datasets/my-run/`:
 
-- `graph.jsonl` — Neo4j-format graph (one node/edge per line)
+- `graph.jsonl` — the graph, with one node/edge per line (see [Output formats](#output-formats))
 - `<run-id>_bloodhound.zip` — BloodHound CE import bundle
 - `config.json`, `seed.json`, `graph_stats.json`, `manifest.json` — reproducibility bundle
 
-Re-run an identical graph with `python run.py --seed-file generated_datasets/my-run/seed.json --config generated_datasets/my-run/config.json`.
+Re-run an identical graph with `python run.py --seed-file generated_datasets/my-run/seed.json --config generated_datasets/my-run/config.json`. ADSynth writes the new files to `generated_datasets/my-run-rerun/`, so that the first run stays unchanged.
+
+A `config.json` from version 2.0.0 has values for `nServicePrincipals`, `nManagedIdentities`, `nAutomationAccounts` and `ownerTypeDistribution`, which that version ignored. The current version uses these values, so set them to `null` before you run such a file again.
 
 ## Interactive command reference
 
@@ -100,7 +102,7 @@ All commands of the `python -m adsynth` prompt:
 | `setdomain <FQDN>` | Set the AD domain (default `TESTLAB.LOCALE`). |
 | `adconfig` | Choose a preset security level: `Low`, `High`, or `Customized` (recommended — uses parameters from `setparams`). |
 | `setparams <path>` | Load a parameter JSON file. Template at `params_template.json`; parameter docs in `params_list.xlsx` or on the [website](https://aucyberlab.github.io/adsynthesizer/). Ten ready-made presets ship under `adsynth/experiment_params/` — see below. |
-| `smartparams` | Generate a full parameter set from a natural-language org description via Azure OpenAI. Requires `AZURE_OPENAI_API_KEY`, `AZURE_OPENAI_ENDPOINT`, and `AZURE_OPENAI_DEPLOYMENT_NAME` in `.env`. Outputs to `adsynth/experiment_params/ai_generated_*.json`. |
+| `smartparams` | Generate a full parameter set from a natural-language org description via Azure OpenAI. Requires the packages `openai` and `python-dotenv`, and `AZURE_OPENAI_API_KEY`, `AZURE_OPENAI_ENDPOINT`, and `AZURE_OPENAI_DEPLOYMENT_NAME` in the file `.env` in the main folder. Outputs to `adsynth/experiment_params/ai_generated_*.json`. |
 
 ### Graph generation
 
@@ -109,7 +111,7 @@ All commands of the `python -m adsynth` prompt:
 | `generate` | Classic on-prem AD graph (users, groups, computers, OUs, GPOs, ACLs, sessions). |
 | `generate_azure` | Azure-only / Entra-ID graph (tenants, subscriptions, roles, users, groups, service principals, key vaults, VMs, RBAC, misconfig edges). |
 | `generate_hybrid` | Combined on-prem AD + Entra tenant with sync (v1 implementation). |
-| `generate_hybrid_v2` | **Paper-aligned hybrid pipeline (recommended).** Seven phases: on-prem AD → multi-tenant Entra with posture / orgType → per-link `SyncIdentity` plus PHS / PTA / ADFS infrastructure → non-human identities (service principals, managed identities, automation accounts, AI agents) → `SYNCED_TO` user mappings → semantic invariant validation (I1–I4) → JSON export. |
+| `generate_hybrid_v2` | **Paper-aligned hybrid pipeline (recommended).** Seven phases: on-prem AD → multi-tenant Entra with posture / orgType → per-link `SyncIdentity` plus PHS / PTA / ADFS infrastructure → `SYNCED_TO` user mappings → non-human identities (service principals, managed identities, automation accounts, AI agents) → semantic invariant validation (I1–I4) → JSON export. |
 
 ### Neo4j integration
 
@@ -118,7 +120,7 @@ All commands of the `python -m adsynth` prompt:
 | `neo4jconfig` | Configure Neo4j connection (URL, user, password, encryption). |
 | `connect` | Test the configured connection. |
 | `cleardb` | Wipe all nodes/edges from Neo4j in 10 000-row batches and reset schema constraints. |
-| `importdb` | Import a generated JSON file into a plain Neo4j instance via APOC. The APOC plugin jar must be installed in Neo4j, not only configured in `apoc.conf` (see `docs/Neo4J_guides.pdf`). This route targets Neo4j and legacy BloodHound. For BloodHound CE use the OpenGraph zip instead (see [Output formats](#output-formats)). |
+| `importdb` | Import a generated JSON file, or the `graph.jsonl` of `run.py` (type its full path), into a plain Neo4j instance via APOC. The APOC plugin jar must be installed in Neo4j, not only configured in `apoc.conf` (see `docs/Neo4J_guides.pdf`). This route targets Neo4j and legacy BloodHound. For BloodHound CE use the OpenGraph zip instead (see [Output formats](#output-formats)). |
 
 ### Misc
 
@@ -130,20 +132,22 @@ All commands of the `python -m adsynth` prompt:
 
 ## Batch CLI (`run.py`)
 
-The hybrid v2 pipeline as a non-interactive script with full reproducibility support.
+The hybrid v2 pipeline as a non-interactive script with full reproducibility support. It creates users, groups, non-human identities and sync links, but no permissions, sessions or misconfigurations. For a graph with these, use `generate_hybrid_v2`.
 
 ```
 python run.py [options]
   --config PATH         Hybrid configuration JSON (merged with defaults).
   --seed INT            Global seed (default: 42). Expanded into 8 sub-seeds.
   --seed-file PATH      Load a previously written seed.json (overrides --seed).
-  --output-dir DIR      Output directory (default: generated_datasets).
-  --run-id STR          Run identifier (default: run-YYYYMMDD-HHMMSS-<uuid6>).
+  --output-dir DIR      Output directory (default: Output.outputDir in the configuration,
+                        generated_datasets).
+  --run-id STR          Run identifier (default: the one in the seed file, otherwise
+                        run-YYYYMMDD-HHMMSS-<uuid6>).
   --no-validate         Skip semantic invariant checks.
   --registry-info       Print the schema registry summary and exit.
 ```
 
-The 8-component seed vector covers domains, tenants, users, groups, NHIs, sync links, and misconfigurations independently, so each subgraph can be reseeded without disturbing the others. The `manifest.json` records SHA-256 digests of every artefact in the bundle.
+The 8-component seed vector covers domains, tenants, users, groups, NHIs, sync links, and misconfigurations independently, so each subgraph can be reseeded without disturbing the others. Only a part that depends on another part changes with it. For example, the number of non-human identities follows from the number of users. The component for misconfigurations has no effect yet, because `run.py` does not create any. The `manifest.json` records SHA-256 digests of every artefact in the bundle except the BloodHound zip file.
 
 ## Parameter presets
 
@@ -151,29 +155,31 @@ Ten ready-made parameter sets ship under `adsynth/experiment_params/`:
 
 | File | Purpose |
 |---|---|
-| `secure_{1k,5k,10k,50k,100k}.json` | High-LAPS, modern-OS, low-misconfig baselines at 1 k – 100 k users. |
-| `vul_{1k,5k,10k,50k,100k}.json` | Low-LAPS, legacy-OS, high-misconfig baselines at 1 k – 100 k users. |
+| `secure_{1k,5k,10k,50k,100k}.json` | Low-misconfig baselines at 1 k – 100 k nodes. |
+| `vul_{1k,5k,10k,50k,100k}.json` | High-misconfig baselines at 1 k – 100 k nodes. |
 | `ai_generated_*.json` | Outputs from `smartparams`. |
 
-> The current `secure_*` and `vul_*` presets are tuned for the on-prem pipeline (`generate`). The Azure and hybrid pipelines (`generate_azure`, `generate_hybrid`, `generate_hybrid_v2`) require parameter files that include the `AZRole`, `AZUser`, `AZGroup`, `AZSubscription`, `AZMisconfig`, etc. sections — use the built-in defaults, `smartparams`, or `params_template.json` as a starting point.
+> The current `secure_*` and `vul_*` presets are tuned for the on-prem pipeline (`generate`). The Azure and hybrid pipelines also read other sections, which the presets and `params_template.json` do not have. They use the built-in defaults for every section that is missing. The command `generate_azure` reads the `AZRole`, `AZUser`, `AZGroup`, `AZSubscription`, `AZMisconfig`, etc. sections, and `generate_hybrid` reads the same sections except `AZUser`. The command `generate_hybrid_v2` reads the `hybrid` section, which has the number of tenants, their posture, the sync modes and the share of synchronized users. To change these values, copy the sections from `adsynth/adsynth_templates/default_config.py` into your parameter file. The command `smartparams` writes the `AZ*` sections too.
+>
+> The shares in `ACLsProbability` and `nonACLsProbability` are weights, so they do not have to add up to 100. A permission type without a share does not occur in the graph. Version 2.0.0 replaced the shares with its built-in ones when they did not add up to 100.
 
 ## Hybrid mode in detail
 
 Hybrid mode models a federated identity environment in which one or more on-prem AD domains synchronise with one or more Microsoft Entra ID tenants. For every sync link the pipeline emits:
 
 - a **`SyncIdentity`** node with `linkKey`, `syncMode`, `ownerType`, `lifecycle`;
-- an **`EntraConnect`** (or `PTAAgent` or `ADFS`) **server** that hosts the sync agent;
+- an **`EntraConnect`** **server** that hosts the `SyncIdentity`, plus a `PTAAgent` server for PTA and Mixed links and an `ADFS` server for ADFS and Mixed links;
 - a **sync mode** drawn from the configured distribution: PHS (default 60 %), PTA (20 %), ADFS (10 %), Mixed (10 %);
-- the corresponding edges: `SYNC_LINK`, `SERVICES_LINK`, `SYNCS_TO`, `RUNS_ON`, `HAS_PTA_AGENT`, `IS_FEDERATED_WITH`, and for PHS/Mixed, per-user `SYNCED_TO`.
+- the corresponding edges: `SYNC_LINK`, `SERVICES_LINK`, `SYNCS_TO`, `RUNS_ON`, `HOSTS_PRINCIPAL` (from the server to its `SyncIdentity`), `HAS_PTA_AGENT`, `IS_FEDERATED_WITH`, and per-user `SYNCED_TO`.
 
-Four semantic invariants (`adsynth/hybrid_system/invariant_validators.py`) are checked on every run:
+Four semantic invariants (`adsynth/hybrid_system/invariant_validators.py`) are checked on every run of `run.py` and `generate_hybrid_v2`:
 
 - **I1** — every sync link has exactly one `SyncIdentity` running on an Entra Connect server.
 - **I2** — every PTA link has a `PTAAgent` server linked by `HAS_PTA_AGENT`.
-- **I3** — every ADFS link has an `ADFS` server linked by `IS_FEDERATED_WITH`.
-- **I4** — every PHS / Mixed link emits `SYNCED_TO` user mappings.
+- **I3** — every ADFS link has an `ADFS` server, and an `IS_FEDERATED_WITH` edge from the domain to the tenant.
+- **I4** — every PHS / Mixed link emits `SYNCED_TO` user mappings, if its domain has enabled users.
 
-Non-human identities are sized per tenant via `N_generic(t) = clamp(⌊0.14·U_t⌋, 6, 2500)` and split across service principals, managed identities, automation accounts, and AI agents.
+Non-human identities are sized per tenant via `N_generic(t) = clamp(⌊0.14·U_t⌋, 6, 2500)` and split across service principals, managed identities, automation accounts, and (only in `generate_hybrid_v2`) AI agents. In the configuration of `run.py`, numbers in the section `NonHumanIdentity` replace this formula.
 
 ## Output formats
 
@@ -183,6 +189,7 @@ One JSON object per line — a node or a relationship — matching the [Neo4j AP
 
 - **Node** — `{"id":"0","labels":["Base","User"],"properties":{…},"type":"node"}`. Ignore the `Base` label; the next label is the type.
 - **Edge** — `{"type":"relationship","id":"r_258","label":"MemberOf","start":{"id":…,"labels":[…]},"end":{"id":…,"labels":[…]},"properties":{…}}`.
+- **Edge in a `graph.jsonl` of `run.py`** — `{"type":"relationship","start":"<id>","end":"<id>","relType":"MEMBER_OF","properties":{…}}`. Both `importdb` and the BloodHound exporter can read the two layouts.
 
 Import into Neo4j with APOC (see `docs/Neo4J_guides.pdf`) and visualise in [BloodHound](https://bloodhound.readthedocs.io/en/latest/).
 
@@ -190,24 +197,27 @@ Import into Neo4j with APOC (see `docs/Neo4J_guides.pdf`) and visualise in [Bloo
 
 ### BloodHound CE OpenGraph zip
 
-`run.py` automatically emits a BloodHound CE-compatible zip alongside the JSONL. To re-export an existing `graph.jsonl`:
+`run.py` automatically emits a BloodHound CE-compatible zip alongside the JSONL. To export the graph of an interactive command, or to re-export an existing `graph.jsonl`:
 
 ```
-python bloodhound_exporter.py --jsonl <path-to-graph.jsonl> \
+python bloodhound_exporter.py --jsonl <path-to-graph-file> \
                               --output-dir <out-dir> \
                               --run-id my-run
 ```
 
-Upload the resulting `*_bloodhound.zip` via BloodHound CE → **Upload Files**.
+Upload the resulting `*_bloodhound.zip` via BloodHound CE (v8.0.0 or later) → **Upload Files**. For full support of these files, BloodHound CE needs [PostgreSQL as its graph database](https://bloodhound.specterops.io/opengraph/developer/graph-data).
+
+Objects and edges that have no type in BloodHound get the prefix `ADSynth_`, for example `ADSynth_SyncIdentity`. You can query them with Cypher, but the pathfinding of BloodHound does not follow these edges. BloodHound computes `AdminTo`, `CanRDP`, `ExecuteDCOM` and `CanPSRemote` itself, so the exporter writes these rights as members of the local groups of each computer. BloodHound also computes `AZAddMembers`, `AZAddSecret` and `AZResetPassword` itself, but only from roles, so these edges get the prefix too.
 
 ## Testing
 
 ```
 python tests/test_week2.py    # 48 tests — topology generators
 python tests/test_week3.py    # 60 tests — principals, NHIs, invariants
+python tests/test_regressions.py    # 158 tests — interactive commands, exports, corrected defects
 ```
 
-Both suites include CLI end-to-end checks against `run.py` and exercise the deterministic-seed contract.
+All three suites include CLI end-to-end checks against `run.py` and exercise the deterministic-seed contract.
 
 ## Project layout
 
@@ -229,7 +239,7 @@ bloodhound_exporter.py    Stand-alone BloodHound CE exporter
 params_template.json      Parameter template for setparams
 params_list.xlsx          Parameter documentation
 docs/Neo4J_guides.pdf     Neo4j + APOC installation guide
-tests/                    Test suites (test_week2.py, test_week3.py)
+tests/                    Test suites (test_week2.py, test_week3.py, test_regressions.py)
 ```
 
 ## Citing ADSynth

@@ -1,17 +1,16 @@
 import random
-import re
-from adsynth.DATABASE import LOCAL_ADMINS, NODE_GROUPS, PAW_TIERS, S_TIERS_LOCATIONS, WS_TIERS_LOCATIONS, edge_operation, get_node_index
+from adsynth.DATABASE import LOCAL_ADMINS, NODE_GROUPS, PAW_TIERS, edge_operation, get_node_index
 from adsynth.adsynth_templates.admin_groups import get_admin_groups
 from adsynth.adsynth_templates.permissions import get_non_acls_list
 from adsynth.entities.acls import cn
-from adsynth.helpers.getters import get_locations, get_threshold_values, get_total_resources, get_ou_elements
+from adsynth.helpers.getters import get_locations, get_threshold_values, get_total_resources
 from adsynth.helpers.metagraph_extractor import extract_hyperedges
 from adsynth.helpers.objects import add_sub_objects
 from adsynth.templates.acls import get_acls_list
 from adsynth.utils.parameters import get_dict_param_value, get_perc_param_value
 
 
-def create_control_management_permissions(domain_name, nTiers, is_acl, parameters, convert_to_digraph):
+def create_control_management_permissions(domain_name, nTiers, is_acl, parameters):
     # Set up parameters depending on ACL/Non-ACL
     permission_type = "nonACLs"
     permission_percentage_call = "nonACLsPercentage"
@@ -63,12 +62,6 @@ def create_control_management_permissions(domain_name, nTiers, is_acl, parameter
                     continue
                 end_index = get_node_index(f"{cn(target, domain_name)}_OU", "name")
                 edge_operation(start_index, end_index, rel_type, props, values)
-                if convert_to_digraph:
-                    ou_elements, type = get_ou_elements(target)
-                    if len(ou_elements) == 0:
-                        continue
-                        
-                    extract_hyperedges(cn(g, domain_name), "Group", ou_elements, type, rel_type)
 
 def assign_administration_to_admin_principals(domain_name, nTiers, convert_to_digraph = 0):
     rel_type = "AdminTo"
@@ -115,29 +108,11 @@ def assign_administration_to_admin_principals(domain_name, nTiers, convert_to_di
         if convert_to_digraph:
             extract_hyperedges(AG, "Group", PAW_TIERS[i], "Computer", rel_type, props, values)
 
-def assign_local_admin_rights(domain_name, nTiers, parameters, convert_to_digraph):
+def assign_local_admin_rights(domain_name, nTiers, parameters):
     rel_type = "AdminTo"
     props = ["isacl", "isInherited", "inheritanceType"]
     values = [False, False, "All"]
     locations = get_locations(parameters)
-
-    # Extract tier and location of a computer
-    pattern_ws = r'T(\d+) Workstations (\w+)'
-    pattern_s = r'T(\d+) Server (\w+)'
-
-    def extract_tier_location(ou_name, pattern_ws, pattern_s):
-        # Match against Workstations
-        match = re.match(pattern_ws, ou_name)
-        is_ou_ws = True # Check whether Workstations or Servers
-        if not match:
-            match = re.match(pattern_s, ou_name)
-            is_ou_ws = False
-            
-        tier = int(match.group(1))
-        location = match.group(2)
-
-        return is_ou_ws, tier, location
-        
 
     lowest_tier_not_admin = min(2, nTiers - 1)
     for i in range(lowest_tier_not_admin, nTiers):
@@ -150,17 +125,4 @@ def assign_local_admin_rights(domain_name, nTiers, parameters, convert_to_digrap
             sub_list = random.sample(targets, num_local_admins)
 
             add_sub_objects(domain_name, g, "Group", sub_list, "OU", rel_type, False, props, values)
-
-            if convert_to_digraph:
-                props_digraph = ["isacl", "isInherited"]
-                values_digraph = [False, False]
-                for ou in targets:
-                    try:
-                        is_ou_ws, tier, location = extract_tier_location(ou, pattern_ws, pattern_s)
-                        if is_ou_ws:
-                            extract_hyperedges(cn(g, domain_name), "Group", WS_TIERS_LOCATIONS[tier][location], "Computer", rel_type, props_digraph, values_digraph)
-                        else:
-                            extract_hyperedges(cn(g, domain_name), "Group", S_TIERS_LOCATIONS[tier][location], "Computer", rel_type, props_digraph, values_digraph)
-                    except:
-                        continue
  

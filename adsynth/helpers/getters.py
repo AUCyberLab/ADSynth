@@ -1,5 +1,3 @@
-import re
-from adsynth.DATABASE import DISABLED_USERS, DISTRIBUTION_GROUPS, ENABLED_USERS, FOLDERS, S_TIERS_LOCATIONS, WS_TIERS_LOCATIONS
 from adsynth.adsynth_templates.default_config import DEFAULT_CONFIGURATIONS
 from adsynth.adsynth_templates.servers import T1_SERVERS
 from adsynth.templates.groups import get_departments
@@ -22,13 +20,11 @@ def get_list_perc_param_value(node, key, parameters):
 def get_misconfig_dict_param_value(node, parameters):
     try:
         value = parameters[node]
-        if type(value) == dict:
-            if (value["allow"] == 0 or value["allow"] == 1) and type(value["limit"]) == int:
-                return value["allow"], int(value["limit"])
-            else:
-                return DEFAULT_CONFIGURATIONS[node]
+        if (value["allow"] == 0 or value["allow"] == 1) and type(value["limit"]) == int:
+            return value["allow"], value["limit"]
     except:
-        return DEFAULT_CONFIGURATIONS[node]
+        pass
+    return DEFAULT_CONFIGURATIONS[node]["allow"], DEFAULT_CONFIGURATIONS[node]["limit"]
 
 def get_single_int_param_value(key, parameters):
     try:
@@ -97,41 +93,6 @@ def get_total_resources(tier, nTiers, locations, parameters, object_types = ["C"
 
 
         return resources
-
-def get_ou_elements(ou_name):
-        patterns = {
-            "Workstations": r'T(\d+) Workstations (\w+)', 
-            "Servers": r'T(\d+) Servers (\w+)',
-            "Distribution": r'T(\d+) Distribution (\S+)',
-            "Security": r'T(\d+) Security (\S+)',
-            "Enabled": r'T(\d+) Enabled User Accounts',
-            "Disabled": r'T(\d+) Disabled User Accounts'       
-        }
-
-        # Check the type of OU
-        for type in patterns:
-            if type in ou_name:
-                match = re.match(patterns[type], ou_name)
-                if len(match.groups()) > 1:
-                    tier = int(match.group(1))
-                    department_or_location = match.group(2)
-        
-                    if type == "Workstations":
-                        return WS_TIERS_LOCATIONS[tier][department_or_location], "Computer"
-                    if type == "Servers":
-                        return S_TIERS_LOCATIONS[tier][department_or_location], "Computer"
-                    if type == "Distribution":
-                        return DISTRIBUTION_GROUPS[tier][department_or_location], "Group"
-                    if type == "Security":
-                        return FOLDERS[tier][department_or_location], "Group"
-
-                else:
-                    tier = int(match.group(1))
-                    if type == "Enabled":
-                        return ENABLED_USERS[tier], "User"
-                    else:
-                        return DISABLED_USERS[tier], "User"
-        return [], ""
 
 def get_num_total_resources(tier, nTiers, locations, parameters):
     num_resources = 0

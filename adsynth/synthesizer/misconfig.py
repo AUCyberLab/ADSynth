@@ -172,15 +172,13 @@ def create_misconfig_permissions_on_groups(domain, nTiers, security_level, param
             # Determine OU tier
             if nTiers < 2:
                 ou_tier = 0
+            elif misconfig_to_tier_0_allow and misconfig_to_tier_0_limit != 0:
+                ou_tier = random.randrange(0, group_tier)
+                misconfig_to_tier_0_limit -= 1
+            elif group_tier > 1:
+                ou_tier = random.randrange(1, group_tier)
             else:
-                if misconfig_to_tier_0_allow:
-                    if misconfig_to_tier_0_limit < 0 or misconfig_to_tier_0_limit > 0:
-                        ou_tier = random.randrange(0, group_tier)
-                        misconfig_to_tier_0_limit -= 1
-                    else:
-                        ou_tier = random.randrange(1, group_tier)
-                else:
-                    ou_tier = random.randrange(1, group_tier)
+                continue # Only Tier 0 is above the tier of the group
             target_ou_name = f"T{ou_tier} Admin Devices"
         else:
             rel_type = random.choice(ACL_PERMISSIONS)

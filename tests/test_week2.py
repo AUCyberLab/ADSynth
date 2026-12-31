@@ -29,6 +29,7 @@ import uuid
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from adsynth.helpers.console import allow_all_characters
 from adsynth.hybrid_system.export_writer import (
     reset_graph, HYBRID_NODES, HYBRID_EDGES,
 )
@@ -395,6 +396,7 @@ def test_cli():
 # ---------------------------------------------------------------------------
 
 def main():
+    allow_all_characters()
     print("\n" + "="*60)
     print("  Week 2 Topology Generation Test Suite")
     print("  Hybrid AD-Entra Identity Graph Generator")

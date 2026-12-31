@@ -42,6 +42,7 @@ import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from adsynth.helpers.console import allow_all_characters
 from adsynth.hybrid_system.export_writer import reset_graph, HYBRID_NODES, HYBRID_EDGES
 from adsynth.hybrid_system.schema_registry import NodeLabel, RelType, Plane, is_allowed_edge
 from adsynth.hybrid_system.invariant_validators import validate_graph_invariants
@@ -290,10 +291,6 @@ def test_nhi_generation():
     check("AutomationAccount nodes created",len(aa_nodes) > 0,
           f"got {len(aa_nodes)}")
 
-    # Cross-tenant pool
-    cross = [n for n in sp_nodes if n["properties"].get("isCrossTenant")]
-    check("Cross-tenant shared services pool created", len(cross) >= 0)  # may be 0 for tiny graphs
-
     # Required properties on all NHI
     nhi_nodes = sp_nodes + mi_nodes + aa_nodes
     required  = {"id","name","plane","runId","ownerType","lifecycle"}
@@ -320,6 +317,14 @@ def test_nhi_generation():
     tier0_pct   = tier0_count / max(1, len(nhi_nodes)) * 100
     check("NHI tier0 fraction < 10% (heavy-tailed)",
           tier0_pct < 10, f"tier0={tier0_pct:.1f}%")
+
+    # Cross-tenant pool: 3% of all N_generic, so it is empty in the small graph above
+    cfg["User"]["nUsers"] = 300
+    nhi   = fresh_full_graph(cfg=cfg)[-1]
+    cross = [n for n in nodes_by_label(NodeLabel.ServicePrincipal)
+             if n["properties"].get("isCrossTenant")]
+    check("Cross-tenant shared services pool created",
+          len(cross) == int(0.03 * nhi["total_generic"]) > 0, f"got {len(cross)}")
 
 
 def test_endpoint_constraints():
@@ -395,6 +400,7 @@ def test_cli():
 # ---------------------------------------------------------------------------
 
 def main():
+    allow_all_characters()
     print("\n" + "="*60)
     print("  Week 3 Principal Generation Test Suite")
     print("  Hybrid AD-Entra Identity Graph Generator")

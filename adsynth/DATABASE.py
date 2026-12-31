@@ -2,6 +2,8 @@ import copy
 import sys
 import warnings
 
+from adsynth.utils.principals import get_sid_from_rid
+
 def update_DATABASE_ID(label, NODES_index):
     identifiers = ["name", "objectid"]
     for identifier in identifiers:
@@ -43,8 +45,8 @@ def node_operation(label, keys, values, id_lookup, identifier = "objectid", is_d
         else:
             NODES[NODES_index]["properties"][keys[i]] = values[i]
 
-    if label == "User" or "Computer":
-        NODES[NODES_index]["properties"]["owned"] = False
+    # Every node has this property, and the caller sets it for a compromised user
+    NODES[NODES_index]["properties"].setdefault("owned", False)
 
     update_DATABASE_ID(label, NODES_index)
 
@@ -88,6 +90,20 @@ def get_node_index(id_lookup, identifier):
     warnings.simplefilter('error', UserWarning)
     warnings.warn(f"Node not exisit: {id_lookup} - {identifier}")
     return -1
+
+def next_free_sid(domain_sid):
+    """
+    Return the next unused SID of a domain and advance the RID counter.
+
+    Two default groups have a fixed RID above 1000 (1101 for DNSADMINS and
+    1102 for DNSUPDATEPROXY), so we skip every RID that a node already has.
+    Otherwise node_operation() would merge the new object into that group.
+    """
+    while True:
+        sid = get_sid_from_rid(ridcount[0], domain_sid)
+        ridcount[0] += 1
+        if sid not in DATABASE_ID["objectid"]:
+            return sid
 
 
 # ============================================================
@@ -184,9 +200,7 @@ ENABLED_USERS = list()
 DISABLED_USERS = list()
 PAW_TIERS = list()
 S_TIERS = list()
-S_TIERS_LOCATIONS = list()
 WS_TIERS = list()
-WS_TIERS_LOCATIONS = list()
 COMPUTERS = list()
 ridcount = list()
 KERBEROASTABLES = list()
@@ -234,12 +248,21 @@ TENANT_METADATA = {}
 # The run identifier for reproducibility — set at generation start
 RUN_ID = ""
 
+# Tracking structures of generate_hybrid
+SYNC_RELATIONSHIPS = {}    # Maps on-premises user names to Entra ID object IDs
+HYBRID_OBJECTS = {}        # Objects that exist in both environments
+CLOUD_ONLY_OBJECTS = {}    # Objects that exist only in the cloud
+ON_PREM_ONLY_OBJECTS = {}  # Objects that exist only on premises
+
 
 # ============================================================
-# reset_DB — extended to clear new structures
+# reset_DB — the only reset, used by every command
 # ============================================================
 
 def reset_DB():
+    """Clear everything that a graph leaves behind, so that the next graph starts empty."""
+    global RUN_ID, neo4j_id
+
     NODES.clear()
     EDGES.clear()
 
@@ -263,6 +286,10 @@ def reset_DB():
     COMPUTERS.clear()
     ridcount.clear()
     KERBEROASTABLES.clear()
+    FOLDERS.clear()
+    DISTRIBUTION_GROUPS.clear()
+    SEC_DIST_GROUPS.clear()
+    LOCAL_ADMINS.clear()
 
     # NEW: clear hybrid tracking structures
     SYNC_LINKS.clear()
@@ -275,6 +302,10 @@ def reset_DB():
     NHI_NODE_INDICES.clear()
     AI_AGENT_NODE_INDICES.clear()
     TENANT_METADATA.clear()
+    SYNC_RELATIONSHIPS.clear()
+    HYBRID_OBJECTS.clear()
+    CLOUD_ONLY_OBJECTS.clear()
+    ON_PREM_ONLY_OBJECTS.clear()
 
-    global RUN_ID
     RUN_ID = ""
+    neo4j_id = 0

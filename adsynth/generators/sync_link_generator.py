@@ -12,11 +12,12 @@ For every (domain, tenant) pair in the sync mapping L ⊆ D × T:
        SYNCS_TO(sync → tenant)
   3. EntraConnect Server node
        RUNS_ON(sync → entra_connect_server)
+       HOSTS_PRINCIPAL(entra_connect_server → sync)
   4. If PTA mode:
-       PTAAgent Server node
+       PTAAgent Server nodes (Θ.Server.nPTAAgentServers)
        HAS_PTA_AGENT(tenant → pta_server)
   5. If ADFS mode:
-       ADFS Server node
+       ADFS Server nodes (Θ.Server.nADFSServers)
        IS_FEDERATED_WITH(domain → tenant)
 
 Sync mode per link is sampled from the Θ.SyncMode distribution.
@@ -143,13 +144,14 @@ def _create_entra_connect_server(
 # 
 
 def _create_pta_server(
+    index: int,
     domain: Dict[str, Any],
     tenant: Dict[str, Any],
     run_id: str,
     rng: random.Random,
 ) -> str:
     """Create a PTAAgent Server node. Returns its id."""
-    server_id = det_uuid("pta-agent", run_id, domain["id"], tenant["id"])
+    server_id = det_uuid("pta-agent", run_id, domain["id"], tenant["id"], str(index))
     hostname   = f"PTASVR-{domain['name'].split('.')[0].upper()}-{rng.randint(1,99):02d}"
 
     props = {
@@ -172,13 +174,14 @@ def _create_pta_server(
 # 
 
 def _create_adfs_server(
+    index: int,
     domain: Dict[str, Any],
     tenant: Dict[str, Any],
     run_id: str,
     rng: random.Random,
 ) -> str:
     """Create an ADFS Server node. Returns its id."""
-    server_id = det_uuid("adfs-server", run_id, domain["id"], tenant["id"])
+    server_id = det_uuid("adfs-server", run_id, domain["id"], tenant["id"], str(index))
     hostname   = f"ADFS-{domain['name'].split('.')[0].upper()}-{rng.randint(1,99):02d}"
 
     props = {
@@ -249,10 +252,12 @@ def create_sync_links(
 
     Returns list of link dicts:
       {domain, tenant, sync_mode, sync_id, ec_server_id,
-       pta_server_id (optional), adfs_server_id (optional)}
+       pta_server_ids (optional), adfs_server_ids (optional)}
     """
-    rng_topo   = random.Random(seed["domainSeed"] ^ 0xABCD1234)
-    rng_bridge = random.Random(seed.get("syncSeed", seed["domainSeed"] ^ 0xFF))
+    # Both the links with their modes and the servers follow from syncSeed
+    sync_seed  = seed.get("syncSeed", seed["domainSeed"] ^ 0xFF)
+    rng_topo   = random.Random(sync_seed ^ 0xABCD1234)
+    rng_bridge = random.Random(sync_seed)
 
     sync_mode_dist = config["SyncMode"]
 
@@ -277,9 +282,10 @@ def create_sync_links(
         add_edge(RelType.SERVICES_LINK, sync_id, domain["id"])
         add_edge(RelType.SYNCS_TO,      sync_id, tenant["id"])
 
-        # 3. EntraConnect server + RUNS_ON
+        # 3. EntraConnect server + RUNS_ON + HOSTS_PRINCIPAL
         ec_id = _create_entra_connect_server(domain, tenant, run_id, rng_bridge)
         add_edge(RelType.RUNS_ON, sync_id, ec_id)
+        add_edge(RelType.HOSTS_PRINCIPAL, ec_id, sync_id)
 
         link_record: Dict[str, Any] = {
             "domain":      domain,
@@ -291,17 +297,24 @@ def create_sync_links(
 
         # 4. PTA bridge
         if sync_mode in ("PTA", "Mixed"):
-            pta_id = _create_pta_server(domain, tenant, run_id, rng_bridge)
-            add_edge(RelType.HAS_PTA_AGENT, tenant["id"], pta_id)
-            link_record["pta_server_id"] = pta_id
+            pta_ids = [
+                _create_pta_server(i, domain, tenant, run_id, rng_bridge)
+                for i in range(config["Server"]["nPTAAgentServers"])
+            ]
+            for pta_id in pta_ids:
+                add_edge(RelType.HAS_PTA_AGENT, tenant["id"], pta_id)
+            link_record["pta_server_ids"] = pta_ids
 
         # 5. ADFS bridge
         if sync_mode in ("ADFS", "Mixed"):
-            adfs_id = _create_adfs_server(domain, tenant, run_id, rng_bridge)
+            adfs_ids = [
+                _create_adfs_server(i, domain, tenant, run_id, rng_bridge)
+                for i in range(config["Server"]["nADFSServers"])
+            ]
             add_edge(RelType.IS_FEDERATED_WITH, domain["id"], tenant["id"], properties={
                 "federationType": "ADFS",
             })
-            link_record["adfs_server_id"] = adfs_id
+            link_record["adfs_server_ids"] = adfs_ids
 
         links.append(link_record)
 
@@ -341,8 +354,8 @@ if __name__ == "__main__":
     for lnk in links:
         mode = lnk["sync_mode"]
         extra = ""
-        if "pta_server_id" in lnk:  extra += " +PTA"
-        if "adfs_server_id" in lnk: extra += " +ADFS"
+        if "pta_server_ids" in lnk:  extra += " +PTA"
+        if "adfs_server_ids" in lnk: extra += " +ADFS"
         print(f"  {lnk['domain']['name']} → {lnk['tenant']['name']}  [{mode}]{extra}")
     print(f"\nGraph: {len(HYBRID_NODES)} nodes, {len(HYBRID_EDGES)} edges")
 

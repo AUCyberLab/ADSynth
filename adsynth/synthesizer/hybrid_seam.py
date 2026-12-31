@@ -11,8 +11,8 @@ Paper contributions implemented here:
   - ConnectorHost (Entra Connect Sync server) per link
   - PTAAgentHost server per PTA-mode link
   - ADFSServer per ADFS-mode link
-  - SYNC_LINK, SERVICES_LINK, SYNCS_TO, RUNS_ON, HAS_PTA_AGENT,
-    IS_FEDERATED_WITH edge types
+  - SYNC_LINK, SERVICES_LINK, SYNCS_TO, RUNS_ON, HOSTS_PRINCIPAL,
+    HAS_PTA_AGENT, IS_FEDERATED_WITH edge types
 
 Called from ADSynth.py do_generate_hybrid_v2() after the on-prem
 generate_data() pipeline has already run for each domain.
@@ -31,8 +31,9 @@ from adsynth.DATABASE import (
     DOMAIN_TENANT_MAPPING, NHI_NODE_INDICES,
     TENANT_METADATA, RUN_ID,
     node_operation, edge_operation, get_node_index,
-    ridcount,
+    next_free_sid,
 )
+from adsynth.utils.parameters import get_dict_param_value, get_perc_param_value
 
 
 # ============================================================
@@ -112,9 +113,7 @@ def _sample_sync_mode(rng: random.Random, config: Dict[str, Any]) -> str:
     Config key: config["hybrid"]["syncModeDistribution"]
     Defaults: PHS=60, PTA=20, ADFS=10, Mixed=10
     """
-    dist = config.get("hybrid", {}).get("syncModeDistribution", {
-        "PHS": 60, "PTA": 20, "ADFS": 10, "Mixed": 10
-    })
+    dist = get_dict_param_value("hybrid", "syncModeDistribution", config)
     modes = list(dist.keys())
     weights = [dist[m] for m in modes]
     return rng.choices(modes, weights=weights, k=1)[0]
@@ -133,9 +132,7 @@ def _create_connector_host(
     Create an Entra Connect Sync server node.
     Returns node index in NODES.
     """
-    rid = ridcount[0]
-    ridcount[0] += 1
-    server_sid = f"{domain['sid']}-{rid}"
+    server_sid = next_free_sid(domain["sid"])
 
     hostname = f"ECSVR-{domain['name'].split('.')[0].upper()}-{rng.randint(1, 99):02d}@{domain['name']}"
 
@@ -187,6 +184,9 @@ def _create_sync_identity(
       SyncIdentity --SERVICES_LINK--> ADDomain
       SyncIdentity --SYNCS_TO-------> Tenant
       SyncIdentity --RUNS_ON--------> ConnectorHost
+
+    Attack edge in the opposite direction:
+      ConnectorHost --HOSTS_PRINCIPAL--> SyncIdentity
 
     Returns node index in NODES.
     """
@@ -240,6 +240,11 @@ def _create_sync_identity(
     if connector_idx != -1:
         edge_operation(idx, connector_idx, "RUNS_ON", ["isacl"], [False])
 
+        # The server stores the credentials of the identity, so whoever controls
+        # the server controls the identity. RUNS_ON alone points away from the
+        # identity, and no attack path would reach it.
+        edge_operation(connector_idx, idx, "HOSTS_PRINCIPAL", ["isacl"], [False])
+
     return idx
 
 
@@ -256,9 +261,7 @@ def _create_pta_server(
     Create a PTA agent server node.
     Returns node index in NODES.
     """
-    rid = ridcount[0]
-    ridcount[0] += 1
-    server_sid = f"{domain['sid']}-{rid}"
+    server_sid = next_free_sid(domain["sid"])
 
     hostname = f"PTASVR-{domain['name'].split('.')[0].upper()}-{rng.randint(1, 99):02d}@{domain['name']}"
 
@@ -309,9 +312,7 @@ def _create_adfs_server(
     Create an AD FS server node.
     Returns node index in NODES.
     """
-    rid = ridcount[0]
-    ridcount[0] += 1
-    server_sid = f"{domain['sid']}-{rid}"
+    server_sid = next_free_sid(domain["sid"])
 
     hostname = f"ADFS-{domain['name'].split('.')[0].upper()}-{rng.randint(1, 99):02d}@{domain['name']}"
 
@@ -392,7 +393,7 @@ def create_user_synced_to_edges(
     """
     import uuid as _uuid
 
-    sync_perc = config.get("hybrid", {}).get("syncPercentage", 80)
+    sync_perc = get_perc_param_value("hybrid", "syncPercentage", config)
 
     # Find enabled AD users in this domain
     # Note: do NOT filter by plane — not all users have it yet (Step 2 pending)
@@ -465,7 +466,7 @@ def create_sync_links(
     For each (domain, tenant) sync link:
       1. SYNC_LINK edge
       2. SyncIdentity node + SERVICES_LINK + SYNCS_TO
-      3. ConnectorHost node + RUNS_ON
+      3. ConnectorHost node + RUNS_ON + HOSTS_PRINCIPAL
       4. If PTA: PTAAgentHost + HAS_PTA_AGENT
       5. If ADFS: ADFSServer + IS_FEDERATED_WITH
 

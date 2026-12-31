@@ -10,14 +10,17 @@ import os
 import pickle
 import random
 import uuid
+import zlib
 from typing import List
 
+from adsynth.utils.data import get_data_path
 
-def _data_path() -> str:
-    return os.path.join(os.getcwd(), "data")
+# Starting RID for user objects (below 1000 reserved for system accounts)
+USER_BASE_RID = 1100
+
 
 def _load_pkl(filename: str) -> list:
-    path = os.path.join(_data_path(), filename)
+    path = os.path.join(get_data_path(), filename)
     with open(path, "rb") as f:
         return pickle.load(f)
 
@@ -42,6 +45,14 @@ def get_domain_names() -> List[str]:
     if not _DOMAIN_NAMES:
         _DOMAIN_NAMES = _load_pkl("domain.pkl")
     return _DOMAIN_NAMES
+
+def sub_rng(seed: int, name: str) -> random.Random:
+    """
+    Random generator for one domain or tenant, from a seed and its name.
+    We use a checksum and not hash(), because the hash of a string is
+    different in every Python process, so two runs would differ.
+    """
+    return random.Random(seed ^ zlib.crc32(name.encode("utf-8")))
 
 def det_uuid(namespace: str, *parts: str) -> str:
     return str(uuid.uuid5(uuid.UUID(int=0), f"{namespace}:{'|'.join(parts)}"))

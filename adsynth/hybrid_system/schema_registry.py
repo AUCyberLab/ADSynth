@@ -88,6 +88,7 @@ class RelType(str, Enum):
     SERVICES_LINK    = "SERVICES_LINK"     # SyncIdentity -> ADDomain
     SYNCS_TO         = "SYNCS_TO"          # SyncIdentity -> Tenant
     RUNS_ON          = "RUNS_ON"           # NonHumanIdentity -> Server
+    HOSTS_PRINCIPAL  = "HOSTS_PRINCIPAL"   # Server(EntraConnect) -> SyncIdentity
     IS_FEDERATED_WITH = "IS_FEDERATED_WITH"  # ADDomain -> Tenant  (AD FS)
     HAS_PTA_AGENT    = "HAS_PTA_AGENT"     # Tenant -> Server     (PTA)
 
@@ -231,6 +232,9 @@ ALLOWED_ENDPOINTS: Dict[RelType, List[Tuple[Set[NodeLabel], Set[NodeLabel]]]] = 
          NodeLabel.AutomationAccount},
         {NodeLabel.Server}
     )],
+
+    # Control of the Entra Connect server gives control of the SyncIdentity on it
+    RelType.HOSTS_PRINCIPAL: [({NodeLabel.Server}, {NodeLabel.SyncIdentity})],
 
     RelType.IS_FEDERATED_WITH: [({NodeLabel.ADDomain}, {NodeLabel.Tenant})],
 

@@ -1,32 +1,27 @@
 import uuid
-from adsynth.DATABASE import NODES, EDGES, NODE_GROUPS
+from adsynth.azure_ad_system.common import az_create_node
+from adsynth.helpers.getters import get_list_param_value
 from adsynth.utils.parameters import get_int_param_value
+
+GLOBAL_ADMIN_ROLE = "Global Administrator"
+# Microsoft's fixed ID of this role, by which BloodHound recognizes it
+# https://learn.microsoft.com/en-us/entra/identity/role-based-access-control/permissions-reference
+GLOBAL_ADMIN_TEMPLATE_ID = "62e90394-69f5-4237-9190-012177145e10"
 
 def az_create_roles(tenant_id, params):
     num_roles = get_int_param_value("AZRole", "nRoles", params)
-    role_names = params["AZRole"].get("defaultRoles", ["Global Administrator", "Contributor", "Reader"])
+    role_names = get_list_param_value("AZRole", "defaultRoles", params)
     roles = []
 
     for i in range(num_roles):
         name = role_names[i % len(role_names)]  # Cycle through the default roles if needed
         role_id = str(uuid.uuid4()).upper()
-        NODES.append({
-            "id": role_id,
+        template_id = GLOBAL_ADMIN_TEMPLATE_ID if name == GLOBAL_ADMIN_ROLE else str(uuid.uuid4())
+        az_create_node("AZRole", role_id, tenant_id, {
             "name": name,
-            "type": "AZRole",
-            "labels": ["AZRole"],
-            "objectid": role_id,
             "tenantid": tenant_id,
-            "roleTemplateId": str(uuid.uuid4()).upper(),
+            "roleTemplateId": template_id,
             "displayName": name
-        })
-        NODE_GROUPS["AZRole"] = NODE_GROUPS.get("AZRole", [])
-        NODE_GROUPS["AZRole"].append(role_id)
-        EDGES.append({
-            "source": tenant_id,
-            "target": role_id,
-            "type": "AZContains",
-            "labels": ["AZContains"]
         })
         roles.append(role_id)
     

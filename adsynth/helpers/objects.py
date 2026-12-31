@@ -1,14 +1,14 @@
 import math
 import random
 import uuid
-from adsynth.DATABASE import edge_operation, get_node_index, node_operation, ridcount
+from adsynth.DATABASE import edge_operation, get_node_index, next_free_sid, node_operation
 from adsynth.adsynth_templates.admin_groups import get_t0_admin_groups, get_tn_admin_groups
 from adsynth.entities.acls import cn, cs
 from adsynth.helpers.distinguished_names import add_dn, get_dn_leaf_objects
 from adsynth.utils.domains import get_domain_dn
 from adsynth.utils.groups import generate_group_description
 from adsynth.utils.ous import get_ou_dn
-from adsynth.utils.principals import get_cn, get_sid_from_rid
+from adsynth.utils.principals import get_cn
 
 def segregate_list(array, percentages):
 
@@ -36,8 +36,7 @@ def create_sub_objects(domain_name, domain_sid, parent_name, parent_type, sub_li
         if sub_type == "OU":
             sid = cs(str(uuid.uuid4()), domain_sid)
         else:
-            sid = get_sid_from_rid(ridcount[0], domain_sid)
-            ridcount[0] += 1
+            sid = next_free_sid(domain_sid)
         sub_name = cn(sub, domain_name)
         keys = ["domain", "name", "objectid", "labels"]
         values = [domain_name, sub_name, sid, sub_type]

@@ -3618,8 +3618,6 @@ def get_departments_list(prob):
       sum += prob[key]
   if sum != 100:
     return DEPARTMENTS_LIST
-  try:
-    return ["IT"] * prob["IT"] + ["R&D"] * prob["R&D"] +\
-           ["BUSINESS"] * prob["BUSINESS"] + ["HR"] * prob["HR"]
-  except:
-    return DEPARTMENTS_LIST
+  # The four default departments come first, in a fixed order, so that the order in the file has no effect
+  names = [d for d in DEPARTMENTS if d in prob] + [d for d in prob if d not in DEPARTMENTS]
+  return [d for d in names for _ in range(prob[d])]
