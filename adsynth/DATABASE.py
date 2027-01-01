@@ -159,6 +159,14 @@ NODE_GROUPS = {
     "OU": list(),
     "Container": list(),
 
+    # --- Active Directory Certificate Services (AD CS) ---
+    "RootCA": list(),
+    "AIACA": list(),
+    "EnterpriseCA": list(),
+    "NTAuthStore": list(),
+    "CertTemplate": list(),
+    "IssuancePolicy": list(),
+
     # --- Original Azure types ---
     "AZUser": list(),
     "AZGroup": list(),

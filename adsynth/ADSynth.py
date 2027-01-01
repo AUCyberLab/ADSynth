@@ -41,6 +41,7 @@ from adsynth.helpers.about import print_adsynth_software_information
 from adsynth.helpers.getters import get_num_tiers, get_single_int_param_value
 from adsynth.helpers.metagraph_extractor import extract_rights_on_ous
 from adsynth.helpers.objects import segregate_list
+from adsynth.synthesizer.certificate_services import certificate_services_enabled, create_certificate_services
 from adsynth.synthesizer.misconfig import create_misconfig_group_nesting, create_misconfig_permissions_on_groups, create_misconfig_permissions_on_individuals, create_misconfig_sessions
 from adsynth.synthesizer.object_placement import nest_groups, place_admin_users_in_tiers, place_computers_in_tiers, place_normal_users_in_tiers, place_users_in_groups
 from adsynth.synthesizer.objects import create_admin_groups, create_groups, create_kerberoastable_users, generate_computers, generate_dcs, generate_users
@@ -708,7 +709,18 @@ class MainMenu(cmd.Cmd):
 		self.generate_data_azure()
 
 
-	def generate_data(self):
+	def generate_certificate_services(self):
+		"""Add AD CS if the setting ADCS.enabled is on. This must be the last part that adds objects."""
+		if not certificate_services_enabled(self.parameters):
+			return
+		print("Creating Active Directory Certificate Services")
+		misconfigurations = create_certificate_services(self.domain, self.base_sid, self.parameters)
+		print(f"Number of misconfigured certificate templates = {len(misconfigurations)}")
+		for escalation, template, group in misconfigurations:
+			print(f"  {escalation}: {template}, for the members of {group}")
+
+
+	def generate_data(self, certificate_services=True):
 		start_ = timer()
 		seed_number = get_single_int_param_value("seed", self.parameters)
 		if seed_number > 0:
@@ -969,6 +981,9 @@ class MainMenu(cmd.Cmd):
 		# Kerberoastable users
 		print("Creating Kerberoastable users")
 		create_kerberoastable_users(nTiers, self.parameters) # O(nUsers * perc of Kerberoastable)
+
+		if certificate_services:
+			self.generate_certificate_services()
 		
 		num_nodes = len(NODES)
 		num_edges = len(dict_edges)
@@ -1125,6 +1140,8 @@ class MainMenu(cmd.Cmd):
 	def do_generate_hybrid(self, args):
 		"""Generate hybrid environment data with Azure and on-premises sync"""
 		print("Generating hybrid environment (Azure + On-premises with sync)")
+		if certificate_services_enabled(self.parameters):
+			print("The setting ADCS.enabled has no effect here. Use generate or generate_hybrid_v2 for AD CS.")
 		self.generate_data_hybrid()
 
 
@@ -1144,8 +1161,10 @@ class MainMenu(cmd.Cmd):
 		Phase 4: Create SYNCED_TO user mappings per link
 		Phase 5: Create non-human identities (SP, MI, AutomationAccount), whose
 		         number depends on the number of users of each tenant
-		Phase 6: Validate invariants
-		Phase 7: Export
+		Phase 6: Create AD CS, if the setting ADCS.enabled is on. It comes last, so
+		         that the identifiers of all other objects stay the same
+		Phase 7: Validate invariants
+		Phase 8: Export
 		"""
 		import random
 		import uuid
@@ -1164,7 +1183,7 @@ class MainMenu(cmd.Cmd):
 		start_ = timer()
 	
 		reset_DB()
-		self.generate_data()   # Phase 1: full on-prem AD for domain 0
+		self.generate_data(certificate_services=False)   # Phase 1: full on-prem AD for domain 0
 		seed_val = self.parameters.get("seed", 1)
 
 		# --------------------------------------------------------
@@ -1314,9 +1333,17 @@ class MainMenu(cmd.Cmd):
 		print(f"  DELEGATES_TO edges: {deleg_edges}")
 	
 		# --------------------------------------------------------
-		# Phase 6: Invariant validation
+		# Phase 6: Certificate services
 		# --------------------------------------------------------
-		print("\nPhase 6: Validating semantic invariants")
+		print("\nPhase 6: Certificate services")
+		if not certificate_services_enabled(self.parameters):
+			print("  Off (setting ADCS.enabled)")
+		self.generate_certificate_services()
+
+		# --------------------------------------------------------
+		# Phase 7: Invariant validation
+		# --------------------------------------------------------
+		print("\nPhase 7: Validating semantic invariants")
 		from adsynth.hybrid_system.invariant_validators import (
 			validate_graph_invariants, print_validation_report
 		)
@@ -1324,9 +1351,9 @@ class MainMenu(cmd.Cmd):
 		print_validation_report(results)
 	
 		# --------------------------------------------------------
-		# Phase 7: Export
+		# Phase 8: Export
 		# --------------------------------------------------------
-		print("\nPhase 7: Exporting to JSON")
+		print("\nPhase 8: Exporting to JSON")
 	
 		num_nodes = len(NODES)
 		num_edges = len(dict_edges)

@@ -29,6 +29,10 @@ Edges that BloodHound computes itself:
       The edges OwnsRaw and WriteOwnerRaw.
   SyncedTo, SyncedFrom, SYNCED_TO between users
       The properties onpremsyncenabled and onpremid of the Entra ID user.
+  TrustedForNTAuth, IssuedSignedBy, EnterpriseCAFor, EnrollOnBehalfOf,
+  ExtendedByPolicy, GoldenCert, ADCSESC1, ADCSESC3, ADCSESC4, ADCSESC13
+      The properties of the certificate authorities and templates, and the
+      rights on them.
   AZAddMembers, AZAddSecret, AZResetPassword
       BloodHound derives them from roles only, so they have the prefix ADSynth_.
 
@@ -57,6 +61,8 @@ NODE_KINDS: Dict[str, Tuple[str, ...]] = {
     "GPO":                ("GPO", "Base"),
     "Container":          ("Container", "Base"),
     "Computer":           ("Computer", "Base"),
+    **{kind: (kind, "Base") for kind in (
+        "RootCA", "AIACA", "EnterpriseCA", "NTAuthStore", "CertTemplate", "IssuancePolicy")},
     "Server":             ("Computer", "Base"),
     "ConnectorHost":      ("Computer", "Base"),
     "PTAAgentHost":       ("Computer", "Base"),
@@ -85,6 +91,8 @@ EDGE_KINDS: Dict[str, str] = {
         "AllowedToDelegate", "Contains", "ForceChangePassword", "GenericAll",
         "GenericWrite", "GetChanges", "GetChangesAll", "HasSession", "MemberOf",
         "ReadLAPSPassword", "WriteDacl",
+        "Enroll", "HostsCAService", "ManageCA", "ManageCertificates", "NTAuthStoreFor",
+        "OIDGroupLink", "PublishedTo", "RootCAFor",
         "AZContains", "AZHasRole", "AZKeyVaultContributor", "AZMemberOf",
         "AZOwns", "AZRunsAs", "AZVMContributor",
     )},
@@ -95,6 +103,12 @@ EDGE_KINDS: Dict[str, str] = {
     "CLOUD_MEMBER_OF": "AZMemberOf",
     "HAS_AZ_ROLE":     "AZHasRole",
 }
+
+# Edges of AD CS that BloodHound computes from other data. We do not export them.
+COMPUTED_EDGES = (
+    "TrustedForNTAuth", "IssuedSignedBy", "EnterpriseCAFor", "EnrollOnBehalfOf", "ExtendedByPolicy",
+    "GoldenCert", "ADCSESC1", "ADCSESC3", "ADCSESC4", "ADCSESC13",
+)
 
 # Rights that BloodHound computes from the local groups of a computer:
 # edge type -> (RID, name) of the group
@@ -304,6 +318,9 @@ def convert_graph(nodes: List[Dict[str, Any]], edges: List[Dict[str, Any]]) -> D
 
     for rel_type, start, end, props in triples:
         start_id, end_id = records[start]["id"], records[end]["id"]
+
+        if rel_type in COMPUTED_EDGES:
+            continue
 
         if rel_type in LOCAL_GROUPS:
             computers = find_computers(end)

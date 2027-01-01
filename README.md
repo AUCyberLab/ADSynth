@@ -108,10 +108,10 @@ All commands of the `python -m adsynth` prompt:
 
 | Command | Generates |
 |---|---|
-| `generate` | Classic on-prem AD graph (users, groups, computers, OUs, GPOs, ACLs, sessions). |
+| `generate` | Classic on-prem AD graph (users, groups, computers, OUs, GPOs, ACLs, sessions), and [certificate services](#certificate-services-ad-cs) if you switch them on. |
 | `generate_azure` | Azure-only / Entra-ID graph (tenants, subscriptions, roles, users, groups, service principals, key vaults, VMs, RBAC, misconfig edges). |
-| `generate_hybrid` | **Experimental.** Combined on-prem AD + Entra tenant with sync (v1 implementation). |
-| `generate_hybrid_v2` | **Experimental.** Newer hybrid pipeline with seven phases: on-prem AD → multi-tenant Entra with posture / orgType → per-link `SyncIdentity` plus PHS / PTA / ADFS infrastructure → `SYNCED_TO` user mappings → non-human identities (service principals, managed identities, automation accounts, AI agents) → semantic invariant validation (I1–I4) → JSON export. |
+| `generate_hybrid` | **Experimental, and no longer developed.** Combined on-prem AD + Entra tenant with sync (v1 implementation). Use `generate_hybrid_v2` for new work. |
+| `generate_hybrid_v2` | **Experimental.** Newer hybrid pipeline with eight phases: on-prem AD → multi-tenant Entra with posture / orgType → per-link `SyncIdentity` plus PHS / PTA / ADFS infrastructure → `SYNCED_TO` user mappings → non-human identities (service principals, managed identities, automation accounts, AI agents) → [certificate services](#certificate-services-ad-cs) if you switch them on → semantic invariant validation (I1–I4) → JSON export. |
 
 ### Neo4j integration
 
@@ -132,7 +132,7 @@ All commands of the `python -m adsynth` prompt:
 
 ## Batch CLI (`run.py`)
 
-The hybrid v2 pipeline as a non-interactive script with full reproducibility support. It creates users, groups, non-human identities and sync links, but no permissions, sessions or misconfigurations. For a graph with these, use `generate_hybrid_v2`.
+The hybrid v2 pipeline as a non-interactive script with full reproducibility support. It creates users, groups, non-human identities and sync links, but no permissions, sessions or misconfigurations. For a graph with these, use `generate_hybrid_v2`. We no longer develop `run.py`, and we add new content to `generate_hybrid_v2` only.
 
 ```
 python run.py [options]
@@ -162,6 +162,44 @@ Ten ready-made parameter sets ship under `adsynth/experiment_params/`:
 > The current `secure_*` and `vul_*` presets are tuned for the on-prem pipeline (`generate`). The Azure and hybrid pipelines also read other sections, which the presets and `params_template.json` do not have. They use the built-in defaults for every section that is missing. The command `generate_azure` reads the `AZRole`, `AZUser`, `AZGroup`, `AZSubscription`, `AZMisconfig`, etc. sections, and `generate_hybrid` reads the same sections except `AZUser`. The command `generate_hybrid_v2` reads the `hybrid` section, which has the number of tenants, their posture, the sync modes and the share of synchronized users. To change these values, copy the sections from `adsynth/adsynth_templates/default_config.py` into your parameter file. The command `smartparams` writes the `AZ*` sections too.
 >
 > The shares in `ACLsProbability` and `nonACLsProbability` are weights, so they do not have to add up to 100. A permission type without a share does not occur in the graph. Version 2.0.0 replaced the shares with its built-in ones when they did not add up to 100.
+
+## Certificate services (AD CS)
+
+Active Directory Certificate Services (AD CS) issues certificates with which accounts can log in to the domain. A misconfigured certificate template can therefore give an ordinary account control of the domain. ADSynth adds AD CS to the graphs of `generate` and `generate_hybrid_v2` when you set `ADCS.enabled` to 1 in your parameter file:
+
+```json
+"ADCS": {"enabled": 1}
+```
+
+The part is off by default. When it is on, all other objects and relationships of the graph stay the same for the same seed. The misconfigurations only add objects and relationships, so you can compare two graphs that differ in nothing else (`misconfigured` 0 and 100).
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `enabled` | 0 | 1 adds AD CS. |
+| `nCAs` | 1 | Number of certificate authorities (CAs) that issue certificates to accounts. One offline root CA is always there too. |
+| `nTemplates` | 10 | Number of templates of the organization, in addition to 11 default templates. |
+| `misconfigured` | 35 | Chance in percent that the network has misconfigured templates. |
+| `nMisconfigurations` | 1 | Number of misconfigured templates in such a network. |
+| `classProbability` | `ESC1` 40, `ESC3` 10, `ESC4` 40, `ESC13` 10 | Weights of the classes in the next table. |
+
+| Class | Misconfiguration | Relationship in the graph |
+|---|---|---|
+| [ESC1](https://specterops.io/blog/2021/06/17/certified-pre-owned/) | The requester chooses the account in a login certificate. | `ADCSESC1` to the domain |
+| [ESC3](https://specterops.io/blog/2021/06/17/certified-pre-owned/) | The requester becomes an enrollment agent, who requests certificates for other accounts. | `ADCSESC3` to the domain |
+| [ESC4](https://specterops.io/blog/2021/06/17/certified-pre-owned/) | The requester can change a template. | `ADCSESC4` to the domain |
+| [ESC13](https://specterops.io/blog/2024/02/14/adcs-esc13-abuse-technique/) | A certificate gives the rights of a privileged group. | `ADCSESC13` to the group |
+
+The group that can use a misconfiguration is `DOMAIN USERS`, `DOMAIN COMPUTERS` or a random security group of a department. The server of a CA also has the relationship `GoldenCert` to the domain, because its administrator can sign any certificate.
+
+Consider these points when you search for attack paths:
+
+- Relationships with the property `traversable` set to `false` describe the structure of AD CS, for example `Enroll` and `PublishedTo`. An attack path must not follow them. Without this rule, almost every account reaches the domain.
+- An escalation starts at the first group that has all the necessary rights, as in BloodHound. Every member of the group can use it.
+- `DOMAIN ADMINS` and `ENTERPRISE ADMINS` also have `ADCSESC1`, `ADCSESC3` and `ADCSESC4`, because they control every template. These relationships are not misconfigurations.
+
+The exporter leaves out the escalations and the other relationships that BloodHound computes itself from the exported data.
+
+**Sources and assumptions.** Microsoft estimates that 30% to 40% of the environments with AD CS have at least one severe misconfiguration ([source](https://techcommunity.microsoft.com/blog/microsoftthreatprotectionblog/3980265)), and we use 35%. The weights of the classes, the templates of the organization and the groups with rights on them are our assumption. We follow the [default templates](https://learn.microsoft.com/en-us/windows-server/identity/ad-cs/certificate-template-concepts) of Microsoft, but simplify their access rights. The classes ESC2, ESC5 to ESC12 and ESC14 to ESC16 are missing. The command `generate_hybrid_v2` also writes a file with the on-premises part only, which has no AD CS.
 
 ## Hybrid mode in detail
 
@@ -215,17 +253,18 @@ python bloodhound_exporter.py --jsonl <path-to-graph-file> \
 
 Upload the resulting `*_bloodhound.zip` via BloodHound CE (v8.0.0 or later) → **Upload Files**. For full support of these files, BloodHound CE needs [PostgreSQL as its graph database](https://bloodhound.specterops.io/opengraph/developer/graph-data).
 
-Objects and edges that have no type in BloodHound get the prefix `ADSynth_`, for example `ADSynth_SyncIdentity`. You can query them with Cypher, but the pathfinding of BloodHound does not follow these edges. BloodHound computes `AdminTo`, `CanRDP`, `ExecuteDCOM` and `CanPSRemote` itself, so the exporter writes these rights as members of the local groups of each computer. BloodHound also computes `AZAddMembers`, `AZAddSecret` and `AZResetPassword` itself, but only from roles, so these edges get the prefix too.
+Objects and edges that have no type in BloodHound get the prefix `ADSynth_`, for example `ADSynth_SyncIdentity`. You can query them with Cypher, but the pathfinding of BloodHound does not follow these edges. BloodHound computes `AdminTo`, `CanRDP`, `ExecuteDCOM` and `CanPSRemote` itself, so the exporter writes these rights as members of the local groups of each computer. It computes the escalations of [AD CS](#certificate-services-ad-cs) as well, so the exporter leaves them out. BloodHound also computes `AZAddMembers`, `AZAddSecret` and `AZResetPassword` itself, but only from roles, so these edges get the prefix too.
 
 ## Testing
 
 ```
 python tests/test_week2.py    # 48 tests — topology generators
 python tests/test_week3.py    # 60 tests — principals, NHIs, invariants
-python tests/test_regressions.py    # 158 tests — interactive commands, exports, corrected defects
+python tests/test_regressions.py    # 170 tests — interactive commands, exports, corrected defects
+python tests/test_certificate_services.py    # 95 tests — AD CS, with a second calculation of every escalation
 ```
 
-All three suites include CLI end-to-end checks against `run.py` and exercise the deterministic-seed contract.
+The first three suites include CLI end-to-end checks against `run.py` and exercise the deterministic-seed contract.
 
 ## Project layout
 
@@ -233,7 +272,7 @@ All three suites include CLI end-to-end checks against `run.py` and exercise the
 adsynth/
   ADSynth.py              Interactive CLI (MainMenu cmd loop)
   DATABASE.py             In-memory node/edge stores + RUN_ID / TENANT_METADATA
-  adsynth_templates/      Default config + admin / permission / server templates
+  adsynth_templates/      Default config + admin / permission / server / certificate templates
   azure_ad_system/        Entra ID entities (tenants, roles, users, SPs, …)
   default_ad_system/      Classic on-prem AD entities
   azure_ai/               smartparams Azure OpenAI integration
@@ -247,7 +286,7 @@ bloodhound_exporter.py    Stand-alone BloodHound CE exporter
 params_template.json      Parameter template for setparams
 params_list.xlsx          Parameter documentation
 docs/Neo4J_guides.pdf     Neo4j + APOC installation guide
-tests/                    Test suites (test_week2.py, test_week3.py, test_regressions.py)
+tests/                    Test suites (test_week2.py, test_week3.py, test_regressions.py, test_certificate_services.py)
 ```
 
 ## Citing ADSynth

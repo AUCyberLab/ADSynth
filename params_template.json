@@ -154,6 +154,19 @@
         "admin_regular": 0,
         "user_comp": 0
     },
+    "ADCS": {
+        "enabled": 0,
+        "nCAs": 1,
+        "nTemplates": 10,
+        "misconfigured": 35,
+        "nMisconfigurations": 1,
+        "classProbability": {
+            "ESC1": 40,
+            "ESC3": 10,
+            "ESC4": 40,
+            "ESC13": 10
+        }
+    },
     "nLocations": 5,
     "convert_to_directed_graphs": 0,
     "seed": 1

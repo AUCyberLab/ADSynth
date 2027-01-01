@@ -389,6 +389,7 @@ def test_settings(folder):
 
     parameters, read = copy.deepcopy(DEFAULT_CONFIGURATIONS), set()
     parameters["misconfig_group"]["acl_ratio"] = 100    # otherwise the program rarely needs the next setting
+    parameters["ADCS"].update(enabled=1, misconfigured=100)
     for command, level in (("generate", "Customized"), ("generate", "Low"), ("generate", "High"),
                            ("generate_azure", "Customized"), ("generate_hybrid_v2", "Customized")):
         run_command(folder, command, ReadRecorder(parameters, read), level)

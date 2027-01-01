@@ -14,12 +14,14 @@ def extract_hyperedges(start_name, start_type, end_set, end_type, rel_type, prop
         edge_operation(start_index, end_index, rel_type, props, values)
 
 
-def extract_rights_on_ous():
+def extract_rights_on_ous(only=None):
     """
     Give every right on an OU also on the single objects in the OU (directed graph).
 
     We read from the graph which objects an OU contains. A right therefore also holds for the
     objects in the OUs below it, and for objects in a wrong OU (setting nodeMisconfig).
+
+    only: if this list has node indices, we add the rights on these objects only.
     """
     index = {node["id"]: i for i, node in enumerate(NODES)}
     contents, rights = {}, []
@@ -43,5 +45,5 @@ def extract_rights_on_ous():
                     continue
                 elif right in GROUP_RIGHTS and "Group" not in labels:
                     continue
-                elif item != start:
+                elif item != start and (only is None or item in only):
                     edge_operation(start, item, right, props, values)

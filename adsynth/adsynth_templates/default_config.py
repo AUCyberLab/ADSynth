@@ -148,6 +148,19 @@ DEFAULT_CONFIGURATIONS = {
         "admin_regular": 10,
         "user_comp": 10
     },
+    "ADCS": {
+        "enabled": 0,               # 1 adds Active Directory Certificate Services (AD CS)
+        "nCAs": 1,
+        "nTemplates": 10,           # templates of the organization, in addition to 11 default ones
+        "misconfigured": 35,        # chance in percent that the network has misconfigurations
+        "nMisconfigurations": 1,    # their number in such a network
+        "classProbability": {       # weights
+            "ESC1": 40,
+            "ESC3": 10,
+            "ESC4": 40,
+            "ESC13": 10
+        }
+    },
     "nLocations": 3,
     "convert_to_directed_graphs": 0,
     "seed": 1,
