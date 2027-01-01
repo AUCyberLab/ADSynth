@@ -25,6 +25,17 @@ def segregate_list(array, percentages):
 
     return result
 
+def add_to_domain_computers(domain_name, computer):
+    """
+    Add a computer to the group DOMAIN COMPUTERS, as AD does with every computer that joins the
+    domain, except for the domain controllers.
+    https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/manage/understand-security-groups#domain-computers
+    """
+    start_index = get_node_index(computer + "_Computer", "name")
+    end_index = get_node_index(cn("DOMAIN COMPUTERS", domain_name) + "_Group", "name")
+    edge_operation(start_index, end_index, "MemberOf", ["isacl"], [False])
+
+
 def create_sub_objects(domain_name, domain_sid, parent_name, parent_type, sub_list, sub_type, rel_type, ous_dn = [], highvalue = False):
     # names at first do not have the suffix
     #        /--->B

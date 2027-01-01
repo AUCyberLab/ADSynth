@@ -4,8 +4,8 @@ message: >-
   preferred-citation. Citing this software release as well is welcome.
 type: software
 title: "ADSynth: A Tool to Synthesize Realistic Active Directory Attack Graphs"
-version: 2.1.0
-date-released: 2027-01-01
+version: 2.2.0
+date-released: 2027-01-02
 license: BSD-3-Clause
 repository-code: "https://github.com/AUCyberLab/ADSynth"
 url: "https://aucyberlab.github.io/adsynthesizer/"

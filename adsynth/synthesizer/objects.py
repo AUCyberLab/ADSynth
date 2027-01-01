@@ -4,7 +4,7 @@ from adsynth.adsynth_templates.tier_0_assets import get_t0_default_groups
 from adsynth.entities.acls import cn
 from adsynth.helpers.distinguished_names import set_computer_dn
 from adsynth.helpers.getters import get_locations, get_threshold_values
-from adsynth.helpers.objects import add_sub_objects, create_sub_objects
+from adsynth.helpers.objects import add_sub_objects, add_to_domain_computers, create_sub_objects
 from adsynth.templates.computers import get_client_os_list, get_computer_type_list, get_main_dc_os, get_server_os_list
 from adsynth.templates.groups import get_departments
 from adsynth.utils.computers import generate_client_service_pricipal_names, generate_server_service_pricipal_names, get_computer_name, is_os_vulnerable
@@ -119,8 +119,6 @@ def generate_users(domain_name, domain_sid, num_nodes, current_time, first_names
 # Ref: ADSimulator, DBCreator, BadBlood
 #      Microsoft, https://learn.microsoft.com/en-us/security/privileged-access-workstations/privileged-access-devices
 def generate_computers(domain_name, domain_sid, num_nodes, computers, current_time, parameters):
-    group_name = "DOMAIN COMPUTERS@{}".format(domain_name)
-    props = []
     enabled_perc = get_perc_param_value("Computer", "enabled", parameters)
     has_laps_perc = get_perc_param_value("Computer", "haslaps", parameters)
     unconstrained_delegation_perc = get_perc_param_value("Computer", "unconstraineddelegation", parameters)
@@ -206,14 +204,8 @@ def generate_computers(domain_name, domain_sid, num_nodes, computers, current_ti
         id_lookup = computer_property['id']
         node_operation("Computer", keys, values, id_lookup)
 
-        # Regualar computer / Workstations --MemberOf--> Domain Computers Group
-        if PC_type == "Workstation":
-            start_index = get_node_index(id_lookup, "objectid")
-            end_index = get_node_index(group_name + "_Group", "name")
-            rel_type = "MemberOf"
-            props = ["isacl"]
-            values = [False]
-            edge_operation(start_index, end_index, rel_type, props, values)
+        # Computer --MemberOf--> Domain Computers Group
+        add_to_domain_computers(domain_name, comp_name)
 
     return computers, PAW, Server, Workstation
 
@@ -452,9 +444,9 @@ def create_groups(domain_name, domain_sid, parameters, nTiers):
                     sub_list = [] # Security groups
 
                     # For shared resource access
+                    FOLDERS[i][d] = [] # The groups of every access right
                     for r in access_rights: # For each access right, generate a random number of folders
                         max_number_folders = random.randint(lower, upper)
-                        FOLDERS[i][d] = []
                         for n in range(max_number_folders):
                             folder_name = f"T{i}_{d}_Folder{n}_{r}"
                             sub_list.append(folder_name)

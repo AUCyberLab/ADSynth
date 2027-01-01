@@ -11,7 +11,8 @@ Tests:
       the output folder, and works in any folder
   2.  On-premises graph: one node per object, direction of sessions,
       compromised users, several graphs in one session, reset, directed graph,
-      domain names, unusual but valid settings
+      domain names, unusual but valid settings, members of groups, random
+      numbers of the nested groups
   3.  Settings of the interactive program: the shares of permission types take
       effect, and the program reads every setting
   4.  Entra ID and hybrid graph: one edge format, direction of AZContains,
@@ -33,7 +34,9 @@ import copy
 import glob
 import io
 import json
+import math
 import os
+import random
 import re
 import shutil
 import subprocess
@@ -49,6 +52,7 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO)
 
 from adsynth.helpers.console import allow_all_characters
+from adsynth.utils.boolean import generate_boolean_value
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -227,6 +231,8 @@ def test_on_premises(folder):
           compromised and all(value is True for value in compromised)
           and sum(n["properties"]["owned"] is True for n in nodes) == len(compromised), compromised)
 
+    check_group_members("generate", graphs[0])
+
     second = graphs[1][0]
     check("Second graph has only the second domain",
           {n["properties"].get("domain", "SECOND.EXAMPLE") for n in second} == {"SECOND.EXAMPLE"}
@@ -238,6 +244,73 @@ def test_on_premises(folder):
     check("Settings that a parameter file leaves out keep their defaults",
           names_and_edges(graphs[0]) == names_and_edges(graphs[-1]))
     return [("generate", graphs[0])]
+
+
+def check_group_members(command, graph):
+    """Members of DOMAIN COMPUTERS, and the groups for access to folders into which other groups are nested."""
+    name = {n["id"]: n["properties"].get("name", "").split("@")[0] for n in graph[0]}
+    kind = {n["id"]: type_of(n["labels"]) for n in graph[0]}
+    pairs = {label: {(e["start"]["id"], e["end"]["id"]) for e in graph[1] if e["label"] == label}
+             for label in ("Contains", "MemberOf")}
+
+    computers = {i for i in kind if kind[i] == "Computer"}
+    controllers = {end for start, end in pairs["Contains"] if name[start] == "DOMAIN CONTROLLERS" and end in computers}
+    members = {start for start, end in pairs["MemberOf"] if name[end] == "DOMAIN COMPUTERS"}
+    check(f"Graph of {command}: DOMAIN COMPUTERS has every computer except the domain controllers",
+          controllers and members == computers - controllers, (len(computers), len(controllers), len(members)))
+
+    right = {i: name[i].rsplit("_", 1)[1] for i in name if re.match(r"T\d_.*_Folder\d+_", name[i])}
+    nested = {right[end] for start, end in pairs["MemberOf"] if kind[start] == "Group" and end in right}
+    check(f"Graph of {command}: groups are nested into the groups of every access right",
+          len(nested) == 4 and nested == set(right.values()), (nested, set(right.values())))
+
+
+def test_nesting_random_numbers():
+    """The nesting of groups takes the same common random numbers as in version 2.1.0, so the rest of a graph stays."""
+    print("\n── Random numbers of the nested groups ─────────────────────────────")
+    from adsynth import DATABASE
+    from adsynth.synthesizer.object_placement import nest_groups
+
+    def nest(seed, rights):
+        """Nest the groups of a small graph. Return the next common random number and the new edges."""
+        DATABASE.reset_DB()
+        DATABASE.FOLDERS.append({})
+        for department, numbers in rights.items():
+            DATABASE.FOLDERS[0][department] = names = [
+                f"T0_{department}_Folder{n}_{right}@TESTLAB.LOCALE" for right, number in numbers.items() for n in range(number)]
+            for name in names:
+                DATABASE.node_operation("Group", ["labels", "name", "objectid"], ["Group", name, name], name)
+        random.seed(seed)
+        nest_groups("TESTLAB.LOCALE", {"Group": {"nestingGroupProbability": 60}})
+        names = {node["id"]: node["properties"]["name"] for node in DATABASE.NODES}
+        return random.random(), [(names[e["start"]["id"]], names[e["end"]["id"]]) for e in DATABASE.EDGES]
+
+    def next_number_of_2_1_0(seed, rights):
+        """The draws of version 2.1.0, in which only the groups with full access are in the list of a department."""
+        random.seed(seed)
+        max_nest = round(math.log10(sum(sum(numbers.values()) for numbers in rights.values())))
+        for numbers in rights.values():
+            for _ in range(sum(numbers.values())):
+                if generate_boolean_value(60, 40):
+                    number = random.randrange(1, max_nest)
+                    if number > numbers["Full"]:
+                        number = random.randrange(1, max(2, numbers["Full"]))
+                    random.sample(range(numbers["Full"]), number)
+        return random.random()
+
+    # About 1,300 groups, so that up to two groups are chosen and the department HR has too few with full access
+    rights = {"IT": {"Read": 400, "Modify": 300, "Write": 200, "Full": 100}, "HR": {"Read": 150, "Modify": 50, "Write": 99, "Full": 1}}
+    results = {seed: nest(seed, rights) for seed in range(1, 6)}
+    check("The random numbers after the nesting are those of version 2.1.0",
+          all(number == next_number_of_2_1_0(seed, rights) for seed, (number, _) in results.items()))
+    check("The nesting is the same for the same seed and differs between seeds",
+          all(nest(seed, rights) == result for seed, result in results.items())
+          and len({str(edges) for _, edges in results.values()}) == 5)
+    nested = Counter(end.split("@")[0].rsplit("_", 1)[1] for _, edges in results.values() for _, end in edges)
+    check("The nesting uses the groups of every access right", len(nested) == 4, nested)
+    number, edges = nest(1, {"IT": {"Read": 20, "Modify": 20, "Write": 20, "Full": 0}})
+    check("A department without a group with full access does not stop the nesting", len(edges) > 10, len(edges))
+    DATABASE.reset_DB()
 
 
 def check_directed_graph(command, graph):
@@ -283,7 +356,9 @@ def test_on_premises_settings(folder):
                 "nodeMisconfig": {"admin_regular": 10, "user_comp": 10},
                 "perc_misconfig_permissions_on_groups": {"Customized": 100}, "misconfig_group": {"acl_ratio": 80}}
     for command in ("generate", "generate_hybrid"):
-        check_directed_graph(command, run_command(folder, command, settings))
+        graph = run_command(folder, command, settings)
+        check_directed_graph(command, graph)
+        check_group_members(command, graph)
 
     for domain, suffix in (("lab", "DC=LAB"), ("corp.example.com", "DC=CORP,DC=EXAMPLE,DC=COM")):
         nodes, _ = run_command(folder, "generate", {}, domain=domain)
@@ -480,6 +555,7 @@ def test_hybrid_v2(folder):
     check("Invariants pass", output.count("ALL INVARIANTS PASS") == 2)
     graphs = load_graphs(folder, "hybrid_v2_*.json")
     check("Each command writes a graph", len(graphs) == 2, len(graphs))
+    check_group_members("generate_hybrid_v2", graphs[0])
 
     for name, graph in zip(("First graph", "Second graph"), graphs):
         nodes, edges = graph
@@ -1038,6 +1114,7 @@ def main():
             graphs += attempt(function, folder(function.__name__))
         graph_v2 = dict(graphs).get("generate_hybrid_v2", ([], []))
         attempt(test_reset)
+        attempt(test_nesting_random_numbers)
         attempt(test_on_premises_settings, folder("on_premises_settings"))
         attempt(test_settings, folder("settings"))
         attempt(test_source_files)

@@ -14,7 +14,7 @@ See our [project website](https://aucyberlab.github.io/adsynthesizer/) for detai
 
 - **Classic on-prem AD generation** — users, groups, computers, OUs, GPOs, ACL-based permissions, tier-based placement, and configurable misconfigurations.
 - **Azure / Entra ID generation** — tenants, subscriptions, management groups, roles, users, groups, service principals, applications, key vaults, and VMs with RBAC.
-- **Hybrid AD + Entra synthesis** — multiple tenants per domain, per-link sync identities, and three sync modes (PHS, PTA, ADFS federation).
+- **Hybrid AD + Entra synthesis (experimental)** — multiple tenants per domain, per-link sync identities, and three sync modes (PHS, PTA, ADFS federation).
 - **Non-human identities (NHIs)** — service principals, managed identities, automation accounts, and AI agents with hygiene priors (owner type, lifecycle, privilege bands).
 - **Semantic invariant validation** — four schema-level invariants (I1–I4) automatically checked over the generated graph.
 - **Reproducibility bundles** — config snapshot, 8-component seed vector, graph statistics, and SHA-256 manifest per run.
@@ -110,8 +110,8 @@ All commands of the `python -m adsynth` prompt:
 |---|---|
 | `generate` | Classic on-prem AD graph (users, groups, computers, OUs, GPOs, ACLs, sessions). |
 | `generate_azure` | Azure-only / Entra-ID graph (tenants, subscriptions, roles, users, groups, service principals, key vaults, VMs, RBAC, misconfig edges). |
-| `generate_hybrid` | Combined on-prem AD + Entra tenant with sync (v1 implementation). |
-| `generate_hybrid_v2` | **Paper-aligned hybrid pipeline (recommended).** Seven phases: on-prem AD → multi-tenant Entra with posture / orgType → per-link `SyncIdentity` plus PHS / PTA / ADFS infrastructure → `SYNCED_TO` user mappings → non-human identities (service principals, managed identities, automation accounts, AI agents) → semantic invariant validation (I1–I4) → JSON export. |
+| `generate_hybrid` | **Experimental.** Combined on-prem AD + Entra tenant with sync (v1 implementation). |
+| `generate_hybrid_v2` | **Experimental.** Newer hybrid pipeline with seven phases: on-prem AD → multi-tenant Entra with posture / orgType → per-link `SyncIdentity` plus PHS / PTA / ADFS infrastructure → `SYNCED_TO` user mappings → non-human identities (service principals, managed identities, automation accounts, AI agents) → semantic invariant validation (I1–I4) → JSON export. |
 
 ### Neo4j integration
 
@@ -164,6 +164,14 @@ Ten ready-made parameter sets ship under `adsynth/experiment_params/`:
 > The shares in `ACLsProbability` and `nonACLsProbability` are weights, so they do not have to add up to 100. A permission type without a share does not occur in the graph. Version 2.0.0 replaced the shares with its built-in ones when they did not add up to 100.
 
 ## Hybrid mode in detail
+
+> **The hybrid part is experimental.** We did not compare its graphs with the data of a real network, and the following content is missing:
+>
+> - `generate_hybrid_v2` creates no roles, groups, subscriptions, key vaults or virtual machines in Entra ID.
+> - `run.py` creates no permissions, sessions, roles or misconfigurations. Its synchronized cloud users belong to no group, and its non-human identities have no edges.
+> - In `generate_hybrid_v2`, the servers for synchronization, PTA and ADFS are separate types of objects, not computers. They belong to no OU and no group.
+>
+> The on-premises part of `generate_hybrid` and `generate_hybrid_v2` comes from the same generator as the graphs of `generate`.
 
 Hybrid mode models a federated identity environment in which one or more on-prem AD domains synchronise with one or more Microsoft Entra ID tenants. For every sync link the pipeline emits:
 

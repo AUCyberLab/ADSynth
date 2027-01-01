@@ -5,7 +5,7 @@ from adsynth.adsynth_templates.servers import T1_SERVERS
 from adsynth.entities.acls import cn
 from adsynth.helpers.distinguished_names import add_dn
 from adsynth.helpers.getters import get_list_param_value, get_locations, get_threshold_values
-from adsynth.helpers.objects import add_sub_objects, create_sub_objects, add_admin_tiers
+from adsynth.helpers.objects import add_sub_objects, add_to_domain_computers, create_sub_objects, add_admin_tiers
 from adsynth.adsynth_templates.default_config import get_complementary_value
 from adsynth.templates.groups import get_departments_list
 from adsynth.utils.boolean import generate_boolean_value
@@ -26,6 +26,7 @@ def place_paws_in_tiers(domain_name, domain_sid, PAW, nTiers):
         PAW_TIERS[i].append(cn(sub_list[0], domain_name))
         parent_name = f"T{i} Admin Devices"
         create_sub_objects(domain_name, domain_sid, parent_name, "OU", sub_list, "Computer", "Contains")
+        add_to_domain_computers(domain_name, cn(sub_list[0], domain_name))
         
         # Add/Update distinguished name
         ous_dn = ["Admin", f"T{i} Admin", f"T{i} Admin Devices"]
@@ -61,6 +62,7 @@ def place_servers_in_tiers(domain_name, domain_sid, parameters, Servers, nTiers)
             parent_name = s
             S_TIERS[1].append(cn(sub_list[0], domain_name))
             create_sub_objects(domain_name, domain_sid, parent_name, "OU", sub_list, "Computer", "Contains")
+            add_to_domain_computers(domain_name, cn(sub_list[0], domain_name))
             
             # Add/Update distinguished name
             ous_dn = ["Tier 1 Servers", s]
@@ -217,10 +219,22 @@ def place_users_in_groups(domain_name, nTiers, parameters):
     return it_users
 
 # Idea Ref: DBCreator and ADSimulator
+def sample_groups(groups, number, rng):
+    if number > len(groups):
+        number = rng.randrange(1, max(2, len(groups)))
+    return rng.sample(groups, number)
+
+
 def nest_groups(domain_name, parameters):
     num_groups = len(NODE_GROUPS["Group"])
     max_nest = int(round(math.log10(num_groups)))
     nesting_perc = get_perc_param_value("Group", "nestingGroupProbability", parameters)
+
+    # Up to version 2.1.0, we sampled only from the groups with full access. If we took other samples from
+    # the common random numbers, every later choice would change, and a seed would give another network.
+    # Therefore, we still take the old samples below and discard them, and the new samples have random
+    # numbers of their own. We derive their seed from the state of the common ones, which does not advance.
+    own_random = random.Random(repr(random.getstate()))
 
     # Aim at security groups
     for g in NODE_GROUPS["Group"]:
@@ -241,12 +255,13 @@ def nest_groups(domain_name, parameters):
             # Groups within the department
             department_groups = FOLDERS[tier][dept]
 
-            # Condition check
-            if num_nest > len(department_groups):
-                num_nest = random.randrange(1, max(2, len(department_groups)))
+            # The old sample, which we discard. Version 2.1.0 stopped when a department had no such group.
+            full_access_groups = [group for group in department_groups if group.split("@")[0].endswith("_Full")]
+            if full_access_groups:
+                sample_groups(full_access_groups, num_nest, random)
 
             # Sample groups to nest
-            nesting_groups = random.sample(department_groups, num_nest)
+            nesting_groups = sample_groups(department_groups, num_nest, own_random)
 
             # Nest current group into sampled groups
             rel_type = "MemberOf"
