@@ -1,8 +1,8 @@
 {
   "schema": {
     "name": "ADSynthGrants",
-    "display_name": "Permissions of agents in ADSynth graphs",
-    "version": "v1.0.0",
+    "display_name": "Permissions and connections in ADSynth graphs",
+    "version": "v1.1.0",
     "namespace": "ADSynth"
   },
   "node_kinds": [
@@ -35,6 +35,11 @@
       "name": "ADSynth_GrantOnResource",
       "description": "Resource of the delegated permission",
       "is_traversable": false
+    },
+    {
+      "name": "ADSynth_IsComputer",
+      "description": "The virtual machine is a server of Active Directory, and its system account is this computer",
+      "is_traversable": true
     }
   ]
 }

@@ -155,6 +155,8 @@ def create_control_over_leaf_objects_not_t0_users(domain_name, rel_type, identit
         # All computers
         computers = NODE_GROUPS["Computer"]
         if identity_name == "ACCOUNT OPERATORS":
+            # They control only the other computers
+            # https://specterops.io/blog/2025/06/25/untrustworthy-trust-builders-account-operators-replicating-trust-attack-aorta/
             domain_controllers = get_domain_controllers(domain_name)
             computers = [i for i in computers if i not in domain_controllers]
         extract_hyperedges(cn(identity_name, domain_name), "Group", computers, "Computer", rel_type, props_hyperedge, values_hyperedge)
@@ -313,7 +315,7 @@ def create_default_GenericAll(domain_name, nTiers, parameters, convert_to_digrap
     # DA --> DC Comps
     # Account Operators manage accounts in the OUs of the domain, except the OU DOMAIN CONTROLLERS. Up to
     # version 2.4.0, they had this right too.
-    # https://learn.microsoft.com/en-us/previous-versions/windows/it-pro/windows-server-2003/cc756898(v=ws.10)
+    # https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/manage/understand-security-identifiers (S-1-5-32-548)
     values = [True, False, "All"]
     start_index = get_node_index(cn("DOMAIN ADMINS", domain_name) + "_Group", "name")
     end_index = get_node_index(cn("DOMAIN CONTROLLERS", domain_name) + "_OU", "name")

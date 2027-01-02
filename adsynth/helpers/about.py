@@ -4,7 +4,7 @@ from adsynth.utils.colors import O, W
 
 SW_NAME = "ADSynth"
 # These two values must agree with CITATION.cff
-SW_VERSION = "2.5.0"
+SW_VERSION = "2.6.0"
 RELEASE_DATE = "2027-01-02"
 
 

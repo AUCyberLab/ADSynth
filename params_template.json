@@ -179,6 +179,7 @@
         "usersPerGroup": 15,
         "usersPerVM": 20,
         "usersPerKeyVault": 60,
+        "serversInAzure": 0,
         "misconfigured": {
             "good": 10,
             "average": 35,

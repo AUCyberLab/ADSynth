@@ -163,6 +163,8 @@ Ten ready-made parameter sets ship under `adsynth/experiment_params/`:
 >
 > The shares in `ACLsProbability` and `nonACLsProbability` are weights, so they do not have to add up to 100. A permission type without a share does not occur in the graph. Version 2.0.0 replaced the shares with its built-in ones when they did not add up to 100.
 
+The interactive commands use the setting `seed`. Two runs with the same settings and the same seed give the same objects, names and relationships. Only the random identifiers differ, such as those of tenants and OUs, and the times. With the seed 0, every run gives another graph.
+
 The presets differ in more than their size. For example, `secure_1k` has 30% administrators, and the other `secure_*` presets have 10%. A user is in 8 to 10 security groups in `vul_1k`, in 3 to 5 in `vul_5k` and `vul_10k`, and in 8 or 9 in `vul_50k` and `vul_100k`. The shares of the misconfigurations differ too. A difference between two presets is therefore not an effect of the size alone. To study the size, copy one preset and change only `nUsers` and `nComputers`.
 
 ### Graphs from version 2.4.0 and earlier
@@ -170,15 +172,15 @@ The presets differ in more than their size. For example, `secure_1k` has 30% adm
 Do not compare on-premises or hybrid graphs from version 2.4.0 or earlier with graphs from version 2.5.0. In version 2.5.0, we corrected three kinds of relationships that give no rights in Windows:
 
 - **Distribution groups in admin groups.** A distribution group is a group for email. Windows [follows only security groups](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-drsr/86047784-82f7-4729-a17a-2b615ebc709b) when it computes the rights of an account, so the members of a distribution group do not get the rights of the admin group. Up to version 2.4.0, half of the regular groups that we added to admin groups were distribution groups. In version 2.5.0, all of them are security groups.
-- **Rights of `ACCOUNT OPERATORS`.** This group had the right `GenericAll` on the organizational unit (OU) `DOMAIN CONTROLLERS`. Microsoft [excludes this OU](https://learn.microsoft.com/en-us/previous-versions/windows/it-pro/windows-server-2003/cc756898(v=ws.10)) from the rights of the group, so we removed the relationship. In directed graphs, we also removed it for each domain controller.
+- **Rights of `ACCOUNT OPERATORS`.** This group had the right `GenericAll` on the organizational unit (OU) `DOMAIN CONTROLLERS`. Microsoft [excludes this OU](https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/manage/understand-security-identifiers) from the rights of the group, so we removed the relationship. In directed graphs, we also removed it for each domain controller, because the group [controls only the other computers](https://specterops.io/blog/2025/06/25/untrustworthy-trust-builders-account-operators-replicating-trust-attack-aorta/).
 - **Delegation of groups.** The relationship `AllowedToDelegate` could start at a group and end at an OU. In Windows, this delegation is [an attribute of one user or computer](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-ada2/86261ca1-154c-41fb-8e5f-c6446e77daaa). In version 2.5.0, it starts at an enabled user in the group and ends at an enabled computer in the OU. Without such a user or computer, we add no relationship.
 
-For the same settings and seed, all objects and all other relationships of the on-premises part stay the same. The next table has the share of regular users with a path to `DOMAIN ADMINS` in graphs of `generate`. Regular users are the enabled users in tier 2, the tier without administrators.
+For the same settings and seed, all objects and all other relationships of the on-premises part stay the same. The next table has the share of regular users with a path to `DOMAIN ADMINS` in graphs of `generate`. Regular users are the enabled users in the OU `T2 Enabled User Accounts`. A path can pass through every relationship except `GpLink` and the two replication rights `GetChanges` and `GetChangesAll`. An account with both of these rights can copy the directory, so we count it as an account with control of the domain.
 
 | Settings | Seeds | Regular users | Version 2.4.0 | Version 2.5.0 |
 |---|---|---|---|---|
-| Default | 101 to 120 | 2,247 | 27.5% | 14.0% |
-| `secure_1k` | 101 to 120 | 8,649 | 0.49% | 0.46% |
+| Default | 101 to 120 | 2,247 | 27.5% | 12.9% |
+| `secure_1k` | 101 to 120 | 8,649 | 0.49% | 0.43% |
 | `secure_5k` | 101 to 120 | 34,149 | 0.01% | 0.01% |
 | `secure_10k` | 101 to 120 | 56,384 | 0.04% | 0.04% |
 | `secure_50k` | 101 to 105 | 64,102 | 0.02% | 0.02% |
@@ -189,7 +191,7 @@ For the same settings and seed, all objects and all other relationships of the o
 | `vul_50k` | 101 to 105 | 63,066 | 100.0% | 99.9% |
 | `vul_100k` | 101 to 105 | 126,435 | 100.0% | 99.9% |
 
-The values of version 2.4.0 include the paths through the wrong relationships. In `vul_1k`, the share rises, because more different groups are members of admin groups by mistake in version 2.5.0. The `secure_*` presets have no group in an admin group by mistake, so only the other two corrections change them.
+The values of version 2.4.0 include the paths through the wrong relationships. In the `vul_*` presets from `vul_5k` on, the number of memberships in admin groups by mistake also rises, for example from 615 to 833 per graph in `vul_5k`. Version 2.4.0 chose from only 20 distribution groups, so many of its random choices gave the same membership again. In `vul_1k`, the number stays at 42 per graph, but more different groups have such a membership, so the share of users rises. The `secure_*` presets have no group in an admin group by mistake, so only the other two corrections change them.
 
 ## Certificate services (AD CS)
 
@@ -250,7 +252,7 @@ By default, a tenant of `generate_hybrid_v2` has only synchronized users and non
 "AgentIdentity": {"enabled": 1}
 ```
 
-When you switch on a part, all other objects and relationships of the graph stay the same for the same seed. You can therefore compare two graphs that differ only in one part or only in the misconfigurations.
+When you switch on a part, all other objects stay the same for the same seed, and so do all relationships that BloodHound does not compute. You can therefore compare two graphs that differ only in one part or only in the misconfigurations. With agents, some administrators of a tenant get a further role. A computed relationship to such an administrator, for example `AZResetPassword`, can therefore disappear.
 
 | Setting of `CloudContent` | Default | Meaning |
 |---|---|---|
@@ -261,6 +263,7 @@ When you switch on a part, all other objects and relationships of the graph stay
 | `usersPerVM`, `usersPerKeyVault` | 20, 60 | The same for virtual machines and key vaults. |
 | `misconfigured` | `good` 10, `average` 35, `poor` 70 | Chance in percent that a tenant has misconfigurations, for each security posture. |
 | `nMisconfigurations` | 1 | Number of misconfigurations in such a tenant. |
+| `serversInAzure` | 0 | Share of the servers of Active Directory that run as virtual machines in Azure, in percent. |
 
 An agent does not have credentials of its own. They belong to its blueprint, which is the template of one or more agents. An account that controls a blueprint therefore controls all its agents. Microsoft requires a sponsor, who is responsible for the agent, and an owner is optional.
 
@@ -285,6 +288,10 @@ The misconfigurations give a right to an ordinary user, who is no administrator 
 | Agents | An agent has the role AI Administrator, and a user owns its blueprint. | The user can add credentials to every blueprint of the tenant. |
 | Agents | An agent is contributor on a subscription, and a user owns its blueprint. | The user controls all resources in the subscription. |
 
+**Servers of Active Directory in Azure.** With `serversInAzure`, you connect the tenants to Active Directory (AD). For each selected server, we add a virtual machine to a tenant that synchronizes with the domain of the server. The relationship `IsComputer` leads from the virtual machine to the computer object of the server. An account with the role Virtual Machine Contributor can [run commands](https://learn.microsoft.com/en-us/azure/virtual-machines/windows/run-command) on the machine as its system account, and in AD this account acts as the computer object. An attack path can therefore lead from a user through a blueprint, an agent and a virtual machine to the domain.
+
+We select only servers with an enabled computer object, and never a domain controller or the server of a certificate authority. The new machines have no managed identity. They also have no relationship `AZVMAdminLogin`. The [login with Entra ID](https://learn.microsoft.com/en-us/entra/identity/devices/howto-vm-sign-in-azure-ad-windows) joins a machine to Entra ID, and a machine with this join is [not joined to an on-premises AD domain](https://learn.microsoft.com/en-us/intune/solutions/cloud-native-endpoints/entra-join-types).
+
 Consider these points when you search for attack paths:
 
 - Relationships with the property `traversable` set to `false` give no control of an object, and an attack path must not follow them. They are `AZAgent_Sponsors`, `HasAppPermission`, the three relationships of a delegated permission, and the permissions of Microsoft Graph such as `AZMGGroup_ReadWrite_All`.
@@ -292,7 +299,15 @@ Consider these points when you search for attack paths:
 - A delegated permission is an object of the type `DelegatedGrant`, because it holds only for one agent together with one user.
 - The older AI agents with the property `isAIAgent` are ordinary service principals. They stay in the graph and are not agent identities.
 
-BloodHound CE has no types for agent identities. Before you upload a graph with agents, install the two files in the folder `bloodhound_schemas` on the page OpenGraph Management, or send each file to the address `/api/v2/extensions` with the method PUT. The server needs the feature `opengraph_extension_management`. Without these files, you can query agents with Cypher, but the pathfinding does not pass through them.
+BloodHound CE has no types for agent identities and for the relationship `IsComputer`. Before you upload a graph with agents or with servers in Azure, install the two files in the folder `bloodhound_schemas` on the page OpenGraph Management, or send each file to the address `/api/v2/extensions` with the method PUT. The server needs the feature `opengraph_extension_management`. Without these files, you can query agents with Cypher, but the pathfinding does not pass through them. If you installed the files of version 2.5.0, install `permissions.json` again, because the relationship `ADSynth_IsComputer` is new.
+
+If your BloodHound server uses Neo4j as its graph database, create this index before you upload a large graph:
+
+```
+CREATE INDEX adsynth_objectid IF NOT EXISTS FOR (n:ADSynth) ON (n.objectid)
+```
+
+In our test with 13,954 objects and 54,529 relationships, BloodHound CE 9.11.2 read the file in 22 seconds with the index and in 20 minutes without it. A server with PostgreSQL does not need this step.
 
 **Sources and assumptions.** The roles and their identifiers come from [Microsoft's list](https://learn.microsoft.com/en-us/entra/identity/role-based-access-control/permissions-reference). Agents get only roles and permissions that [Microsoft allows for agents](https://learn.microsoft.com/en-us/entra/agent-id/authorization-agent-id). The types with the prefix `AZAgent_` follow the [documentation of SpecterOps](https://github.com/SpecterOps/bloodhound-docs/tree/main/docs/openhound/collectors/entra-agents) for BloodHound Enterprise. That extension is in beta, so the names can change.
 
@@ -300,11 +315,19 @@ We model blueprints that can have several agents, and not the variant in which a
 
 We found no public data on the number of agents, their owners, their rights or the frequency of these misconfigurations, so all numbers in the two tables of settings are our assumptions. We also assume that only teams of Engineering, IT and Operations have rights on Azure resources. In 20 graphs with the default settings of both parts, a regular user had a path to control of the tenant in 14 of 60 tenants. Without misconfigurations, no tenant had such a path.
 
+We also found no public data on the share of servers that run in Azure. The chance that a team (30%) or an agent (10%) is contributor on such a machine is our assumption. The next table has the share of regular users with a path to `DOMAIN ADMINS`, over 20 graphs with both parts and without misconfigurations of the cloud content and the agents. A path follows the rule of the table for `generate` [above](#graphs-from-version-240-and-earlier). It also follows the cloud relationships with `traversable`, `IsComputer`, and the link between a user in AD and the synchronized account.
+
+| Settings | `serversInAzure` 0 | 30 | 100 |
+|---|---|---|---|
+| Default | 17.2% | 55.7% | 71.6% |
+| `secure_1k` | 2.0% | 6.6% | 13.2% |
+| `vul_1k` | 98.9% | 99.2% | 99.4% |
+
 ## Hybrid mode in detail
 
 > **The hybrid part is experimental.** We did not compare its graphs with the data of a real network, and the following content is missing:
 >
-> - `generate_hybrid_v2` creates roles, groups and Azure resources in a tenant only if you switch on the [cloud content](#cloud-content-and-agent-identities). Azure virtual machines have no connection to the computers of Active Directory.
+> - `generate_hybrid_v2` creates roles, groups and Azure resources in a tenant only if you switch on the [cloud content](#cloud-content-and-agent-identities). Its virtual machines have a connection to the computers of Active Directory only if you set `serversInAzure`.
 > - `run.py` creates no permissions, sessions, roles or misconfigurations. Its synchronized cloud users belong to no group, and its non-human identities have no edges.
 > - In `generate_hybrid_v2`, the servers for synchronization, PTA and ADFS are separate types of objects, not computers. They belong to no OU and no group.
 >
@@ -359,9 +382,10 @@ Objects and edges that have no type in BloodHound get the prefix `ADSynth_`, for
 ```
 python tests/test_week2.py    # 48 tests — topology generators
 python tests/test_week3.py    # 60 tests — principals, NHIs, invariants
-python tests/test_regressions.py    # 183 tests — interactive commands, exports, corrected defects
+python tests/test_regressions.py    # 185 tests — interactive commands, exports, corrected defects
 python tests/test_certificate_services.py    # 113 tests — AD CS, with a second calculation of every escalation
 python tests/test_cloud_and_agents.py    # 109 tests — cloud content and agent identities, with a second calculation
+python tests/test_azure_servers.py    # 69 tests — servers of Active Directory in Azure
 ```
 
 The first three suites include CLI end-to-end checks against `run.py` and exercise the deterministic-seed contract.
@@ -383,12 +407,12 @@ adsynth/
   helpers/, utils/        Names pools, parameter access, DN helpers, …
 run.py                    Batch CLI for the hybrid v2 pipeline
 bloodhound_exporter.py    Stand-alone BloodHound CE exporter
-bloodhound_schemas/       Two files for the types of agent identities in BloodHound CE
+bloodhound_schemas/       Two files for the types of agent identities and for IsComputer in BloodHound CE
 params_template.json      Parameter template for setparams
 params_list.xlsx          Parameter documentation
 docs/Neo4J_guides.pdf     Neo4j + APOC installation guide
 tests/                    Test suites (test_week2.py, test_week3.py, test_regressions.py, test_certificate_services.py,
-                          test_cloud_and_agents.py)
+                          test_cloud_and_agents.py, test_azure_servers.py)
 ```
 
 ## Citing ADSynth

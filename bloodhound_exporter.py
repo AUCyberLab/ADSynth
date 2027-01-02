@@ -41,7 +41,7 @@ Edges that BloodHound computes itself:
       Graph. BloodHound derives these edges from nothing else, so the edges of
       generate_azure, which have no such property, get the prefix ADSynth_.
 
-Agent identities:
+Agent identities and servers of AD in Azure:
   BloodHound CE does not know the types AZAgent_... and ADSynth_.... Its path
   search follows them only after you install the two schemas in the folder
   bloodhound_schemas.

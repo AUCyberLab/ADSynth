@@ -195,10 +195,10 @@ def _create_sync_identity(
     sync_objectid = f"sync:{domain['id']}:{tenant_id}"
 
     lifecycle = rng.choices(["LongLived", "Ephemeral"], weights=[90, 10])[0]
-    display_name = (
-        f"SyncIdentity_{domain['name'].split('.')[0]}_"
-        f"{tenant_id[:8]}"
-    )
+    # The name of the tenant, as in run.py. Its identifier is random in every run, also with a seed.
+    tenant_idx = get_node_index(tenant_id, "objectid")
+    tenant_name = NODES[tenant_idx]["properties"]["name"] if tenant_idx != -1 else tenant_id
+    display_name = f"SyncIdentity_{domain['name'].split('.')[0]}_{tenant_name.split('.')[0]}"
 
     keys = [
         "labels", "name", "objectid", "plane", "runId",
@@ -232,7 +232,6 @@ def _create_sync_identity(
         edge_operation(idx, domain_idx, "SERVICES_LINK", ["isacl"], [False])
 
     # 2. SYNCS_TO: SyncIdentity -> Tenant
-    tenant_idx = get_node_index(tenant_id, "objectid")
     if tenant_idx != -1:
         edge_operation(idx, tenant_idx, "SYNCS_TO", ["isacl"], [False])
 

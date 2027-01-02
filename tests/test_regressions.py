@@ -687,6 +687,14 @@ def test_hybrid_v2(folder):
     check("Each command writes a graph", len(graphs) == 2, len(graphs))
     check_group_members("generate_hybrid_v2", graphs[0])
 
+    def names(graph):
+        name = {n["id"]: (type_of(n["labels"]), n["properties"]["name"]) for n in graph[0]}
+        return Counter(name.values()), Counter((name[e["start"]["id"]], e["label"], name[e["end"]["id"]]) for e in graph[1])
+    check("The same seed gives the same names and the same relationships between them", names(graphs[0]) == names(graphs[1]),
+          list((names(graphs[0])[0] - names(graphs[1])[0]))[:3])
+    identities = [name for kind, name in names(graphs[0])[0].elements() if kind == "SyncIdentity"]
+    check("Every SyncIdentity has a name of its own", len(set(identities)) == len(identities) > 1, identities)
+
     for name, graph in zip(("First graph", "Second graph"), graphs):
         nodes, edges = graph
         errors = format_errors(graph)

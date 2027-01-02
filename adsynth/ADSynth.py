@@ -42,6 +42,7 @@ from adsynth.helpers.getters import get_num_tiers, get_single_int_param_value
 from adsynth.helpers.metagraph_extractor import extract_rights_on_ous
 from adsynth.helpers.objects import segregate_list
 from adsynth.synthesizer.agent_identities import agent_identities_enabled, create_agent_identities
+from adsynth.synthesizer.azure_servers import create_azure_servers, get_share
 from adsynth.synthesizer.certificate_services import certificate_services_enabled, create_certificate_services
 from adsynth.synthesizer.cloud_content import cloud_content_enabled, create_cloud_content
 from adsynth.synthesizer.cloud_escalations import add_computed_cloud_edges
@@ -1167,7 +1168,8 @@ class MainMenu(cmd.Cmd):
 		Phase 6: Create AD CS, if the setting ADCS.enabled is on. It comes last, so
 		         that the identifiers of all other objects stay the same
 		Phase 7: Create cloud content, if the setting CloudContent.enabled is on, and
-		         agent identities, if the setting AgentIdentity.enabled is on
+		         agent identities, if the setting AgentIdentity.enabled is on. The servers
+		         of AD in Azure (setting CloudContent.serversInAzure) come last
 		Phase 8: Validate invariants
 		Phase 9: Export
 		"""
@@ -1187,6 +1189,7 @@ class MainMenu(cmd.Cmd):
 	
 		start_ = timer()
 		with_agents = agent_identities_enabled(self.parameters)		# Wrong settings stop the command here
+		get_share(self.parameters)
 	
 		reset_DB()
 		self.generate_data(certificate_services=False)   # Phase 1: full on-prem AD for domain 0
@@ -1398,7 +1401,7 @@ class MainMenu(cmd.Cmd):
 		print(f"Output: generated_datasets/{filename}.json")
 	
 	def generate_cloud_content(self, tenants, with_agents):
-		"""Add cloud content and agents to the tenants, and print the numbers and the misconfigurations."""
+		"""Add cloud content, agents and servers of AD to the tenants, and print the misconfigurations."""
 		if not cloud_content_enabled(self.parameters):
 			print("  Off (setting CloudContent.enabled)")
 			return
@@ -1407,6 +1410,7 @@ class MainMenu(cmd.Cmd):
 		if not with_agents:
 			print("  Agent identities: off (setting AgentIdentity.enabled)")
 		add_computed_cloud_edges()
+		servers = create_azure_servers(contents, agents, self.parameters)
 
 		def name(index):
 			return NODES[index]["properties"]["name"]
@@ -1417,6 +1421,7 @@ class MainMenu(cmd.Cmd):
 					print(f"  {title}, {kind}: {name(start)} -> {name(target)}")
 			if parts:
 				print(f"  {title}: number of misconfigurations = {sum(len(part.misconfigurations) for part in parts)}")
+		print(f"  Servers of AD in Azure: {len(servers)}")
 
 	def generate_data_hybrid(self):
 		"""Generate a comprehensive hybrid environment with both on-premises and Azure components"""

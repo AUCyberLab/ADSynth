@@ -515,7 +515,7 @@ def test_rules_for_agents(folder):
 def test_export_and_schemas(folder):
     print("\n── Export and schemas ──────────────────────────────────────────────")
     graph = run_command(folder, "generate_hybrid_v2", settings(
-        2, wrong=100, cloud={"nMisconfigurations": 6}, agent={"usersPerBlueprint": 20, "nMisconfigurations": 4}))
+        2, wrong=100, cloud={"nMisconfigurations": 6, "serversInAzure": 20}, agent={"usersPerBlueprint": 20, "nMisconfigurations": 4}))
     errors = format_errors(graph)
     check("The graph has a correct format", not errors, errors)
     payload = export(graph)
@@ -543,7 +543,7 @@ def test_export_and_schemas(folder):
     node_kinds = {k["name"] for s in schemas for k in s["node_kinds"]}
     edge_kinds = {k["name"]: k["is_traversable"] for s in schemas for k in s["relationship_kinds"]}
     used_nodes = {k for k in g.by_type if k.startswith("AZAgent_") or k == "ADSynth_DelegatedGrant"}
-    used_edges = {k for k in kinds if k.startswith(("AZAgent_", "ADSynth_Grant", "ADSynth_HasApp"))}
+    used_edges = {k for k in kinds if k.startswith(("AZAgent_", "ADSynth_Grant", "ADSynth_HasApp", "ADSynth_IsComp"))}
     check("The schemas have exactly the new types of the export", node_kinds == used_nodes and set(edge_kinds) == used_edges,
           (node_kinds ^ used_nodes, set(edge_kinds) ^ used_edges))
     marks = defaultdict(set)

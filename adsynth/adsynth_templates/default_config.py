@@ -242,6 +242,7 @@ DEFAULT_CONFIGURATIONS = {
         "usersPerGroup": 15,        # one group for 15 users of the tenant
         "usersPerVM": 20,
         "usersPerKeyVault": 60,
+        "serversInAzure": 0,        # share of the servers of AD that run in Azure, in percent
         "misconfigured": {          # chance in percent that a tenant has misconfigurations
             "good": 10,
             "average": 35,
