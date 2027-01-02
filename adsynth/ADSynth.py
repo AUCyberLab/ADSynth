@@ -41,7 +41,10 @@ from adsynth.helpers.about import print_adsynth_software_information
 from adsynth.helpers.getters import get_num_tiers, get_single_int_param_value
 from adsynth.helpers.metagraph_extractor import extract_rights_on_ous
 from adsynth.helpers.objects import segregate_list
+from adsynth.synthesizer.agent_identities import agent_identities_enabled, create_agent_identities
 from adsynth.synthesizer.certificate_services import certificate_services_enabled, create_certificate_services
+from adsynth.synthesizer.cloud_content import cloud_content_enabled, create_cloud_content
+from adsynth.synthesizer.cloud_escalations import add_computed_cloud_edges
 from adsynth.synthesizer.misconfig import create_misconfig_group_nesting, create_misconfig_permissions_on_groups, create_misconfig_permissions_on_individuals, create_misconfig_sessions
 from adsynth.synthesizer.object_placement import nest_groups, place_admin_users_in_tiers, place_computers_in_tiers, place_normal_users_in_tiers, place_users_in_groups
 from adsynth.synthesizer.objects import create_admin_groups, create_groups, create_kerberoastable_users, generate_computers, generate_dcs, generate_users
@@ -1163,8 +1166,10 @@ class MainMenu(cmd.Cmd):
 		         number depends on the number of users of each tenant
 		Phase 6: Create AD CS, if the setting ADCS.enabled is on. It comes last, so
 		         that the identifiers of all other objects stay the same
-		Phase 7: Validate invariants
-		Phase 8: Export
+		Phase 7: Create cloud content, if the setting CloudContent.enabled is on, and
+		         agent identities, if the setting AgentIdentity.enabled is on
+		Phase 8: Validate invariants
+		Phase 9: Export
 		"""
 		import random
 		import uuid
@@ -1181,6 +1186,7 @@ class MainMenu(cmd.Cmd):
 		import adsynth.DATABASE as DB
 	
 		start_ = timer()
+		with_agents = agent_identities_enabled(self.parameters)		# Wrong settings stop the command here
 	
 		reset_DB()
 		self.generate_data(certificate_services=False)   # Phase 1: full on-prem AD for domain 0
@@ -1341,9 +1347,15 @@ class MainMenu(cmd.Cmd):
 		self.generate_certificate_services()
 
 		# --------------------------------------------------------
-		# Phase 7: Invariant validation
+		# Phase 7: Cloud content and agent identities
 		# --------------------------------------------------------
-		print("\nPhase 7: Validating semantic invariants")
+		print("\nPhase 7: Cloud content and agent identities")
+		self.generate_cloud_content(tenants, with_agents)
+
+		# --------------------------------------------------------
+		# Phase 8: Invariant validation
+		# --------------------------------------------------------
+		print("\nPhase 8: Validating semantic invariants")
 		from adsynth.hybrid_system.invariant_validators import (
 			validate_graph_invariants, print_validation_report
 		)
@@ -1351,9 +1363,9 @@ class MainMenu(cmd.Cmd):
 		print_validation_report(results)
 	
 		# --------------------------------------------------------
-		# Phase 8: Export
+		# Phase 9: Export
 		# --------------------------------------------------------
-		print("\nPhase 8: Exporting to JSON")
+		print("\nPhase 9: Exporting to JSON")
 	
 		num_nodes = len(NODES)
 		num_edges = len(dict_edges)
@@ -1385,6 +1397,27 @@ class MainMenu(cmd.Cmd):
 		print(f"\nHybrid v2 generation complete in {end_ - start_:.2f}s")
 		print(f"Output: generated_datasets/{filename}.json")
 	
+	def generate_cloud_content(self, tenants, with_agents):
+		"""Add cloud content and agents to the tenants, and print the numbers and the misconfigurations."""
+		if not cloud_content_enabled(self.parameters):
+			print("  Off (setting CloudContent.enabled)")
+			return
+		contents = create_cloud_content(tenants, self.parameters)
+		agents = create_agent_identities(contents, self.parameters) if with_agents else []
+		if not with_agents:
+			print("  Agent identities: off (setting AgentIdentity.enabled)")
+		add_computed_cloud_edges()
+
+		def name(index):
+			return NODES[index]["properties"]["name"]
+
+		for title, parts in (("Cloud", contents), ("Agents", agents)):
+			for part in parts:
+				for kind, start, target in part.misconfigurations:
+					print(f"  {title}, {kind}: {name(start)} -> {name(target)}")
+			if parts:
+				print(f"  {title}: number of misconfigurations = {sum(len(part.misconfigurations) for part in parts)}")
+
 	def generate_data_hybrid(self):
 		"""Generate a comprehensive hybrid environment with both on-premises and Azure components"""
 		start_ = timer()

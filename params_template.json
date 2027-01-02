@@ -172,6 +172,39 @@
             "ESC16": 0
         }
     },
+    "CloudContent": {
+        "enabled": 0,
+        "nGlobalAdmins": 3,
+        "nSubscriptions": 3,
+        "usersPerGroup": 15,
+        "usersPerVM": 20,
+        "usersPerKeyVault": 60,
+        "misconfigured": {
+            "good": 10,
+            "average": 35,
+            "poor": 70
+        },
+        "nMisconfigurations": 1
+    },
+    "AgentIdentity": {
+        "enabled": 0,
+        "usersPerBlueprint": 50,
+        "agentsPerBlueprint": [
+            1,
+            5
+        ],
+        "ownedBlueprints": 60,
+        "ownedAgents": 20,
+        "agentUsers": 30,
+        "inheritablePermissions": 60,
+        "delegatedGrants": 30,
+        "misconfigured": {
+            "good": 10,
+            "average": 35,
+            "poor": 70
+        },
+        "nMisconfigurations": 1
+    },
     "nLocations": 5,
     "convert_to_directed_graphs": 0,
     "seed": 1

@@ -111,7 +111,7 @@ All commands of the `python -m adsynth` prompt:
 | `generate` | Classic on-prem AD graph (users, groups, computers, OUs, GPOs, ACLs, sessions), and [certificate services](#certificate-services-ad-cs) if you switch them on. |
 | `generate_azure` | Azure-only / Entra-ID graph (tenants, subscriptions, roles, users, groups, service principals, key vaults, VMs, RBAC, misconfig edges). |
 | `generate_hybrid` | **Experimental, and no longer developed.** Combined on-prem AD + Entra tenant with sync (v1 implementation). Use `generate_hybrid_v2` for new work. |
-| `generate_hybrid_v2` | **Experimental.** Newer hybrid pipeline with eight phases: on-prem AD → multi-tenant Entra with posture / orgType → per-link `SyncIdentity` plus PHS / PTA / ADFS infrastructure → `SYNCED_TO` user mappings → non-human identities (service principals, managed identities, automation accounts, AI agents) → [certificate services](#certificate-services-ad-cs) if you switch them on → semantic invariant validation (I1–I4) → JSON export. |
+| `generate_hybrid_v2` | **Experimental.** Newer hybrid pipeline with nine phases: on-prem AD → multi-tenant Entra with posture / orgType → per-link `SyncIdentity` plus PHS / PTA / ADFS infrastructure → `SYNCED_TO` user mappings → non-human identities (service principals, managed identities, automation accounts, AI agents) → [certificate services](#certificate-services-ad-cs) if you switch them on → [cloud content and agent identities](#cloud-content-and-agent-identities) if you switch them on → semantic invariant validation (I1–I4) → JSON export. |
 
 ### Neo4j integration
 
@@ -159,9 +159,37 @@ Ten ready-made parameter sets ship under `adsynth/experiment_params/`:
 | `vul_{1k,5k,10k,50k,100k}.json` | High-misconfig baselines at 1 k – 100 k nodes. |
 | `ai_generated_*.json` | Outputs from `smartparams`. |
 
-> The current `secure_*` and `vul_*` presets are tuned for the on-prem pipeline (`generate`). The Azure and hybrid pipelines also read other sections, which the presets and `params_template.json` do not have. They use the built-in defaults for every section that is missing. The command `generate_azure` reads the `AZRole`, `AZUser`, `AZGroup`, `AZSubscription`, `AZMisconfig`, etc. sections, and `generate_hybrid` reads the same sections except `AZUser`. The command `generate_hybrid_v2` reads the `hybrid` section, which has the number of tenants, their posture, the sync modes and the share of synchronized users. To change these values, copy the sections from `adsynth/adsynth_templates/default_config.py` into your parameter file. The command `smartparams` writes the `AZ*` sections too.
+> The current `secure_*` and `vul_*` presets are tuned for the on-prem pipeline (`generate`). The Azure and hybrid pipelines also read other sections, which the presets and `params_template.json` do not have. They use the built-in defaults for every section that is missing. The command `generate_azure` reads the `AZRole`, `AZUser`, `AZGroup`, `AZSubscription`, `AZMisconfig`, etc. sections, and `generate_hybrid` reads the same sections except `AZUser`. The command `generate_hybrid_v2` reads the `hybrid` section, which has the number of tenants, their posture, the sync modes and the share of synchronized users. It also reads the sections `CloudContent` and `AgentIdentity`, which are in `params_template.json`. To change these values, copy the sections from `adsynth/adsynth_templates/default_config.py` into your parameter file. The command `smartparams` writes the `AZ*` sections too.
 >
 > The shares in `ACLsProbability` and `nonACLsProbability` are weights, so they do not have to add up to 100. A permission type without a share does not occur in the graph. Version 2.0.0 replaced the shares with its built-in ones when they did not add up to 100.
+
+The presets differ in more than their size. For example, `secure_1k` has 30% administrators, and the other `secure_*` presets have 10%. A user is in 8 to 10 security groups in `vul_1k`, in 3 to 5 in `vul_5k` and `vul_10k`, and in 8 or 9 in `vul_50k` and `vul_100k`. The shares of the misconfigurations differ too. A difference between two presets is therefore not an effect of the size alone. To study the size, copy one preset and change only `nUsers` and `nComputers`.
+
+### Graphs from version 2.4.0 and earlier
+
+Do not compare on-premises or hybrid graphs from version 2.4.0 or earlier with graphs from version 2.5.0. In version 2.5.0, we corrected three kinds of relationships that give no rights in Windows:
+
+- **Distribution groups in admin groups.** A distribution group is a group for email. Windows [follows only security groups](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-drsr/86047784-82f7-4729-a17a-2b615ebc709b) when it computes the rights of an account, so the members of a distribution group do not get the rights of the admin group. Up to version 2.4.0, half of the regular groups that we added to admin groups were distribution groups. In version 2.5.0, all of them are security groups.
+- **Rights of `ACCOUNT OPERATORS`.** This group had the right `GenericAll` on the organizational unit (OU) `DOMAIN CONTROLLERS`. Microsoft [excludes this OU](https://learn.microsoft.com/en-us/previous-versions/windows/it-pro/windows-server-2003/cc756898(v=ws.10)) from the rights of the group, so we removed the relationship. In directed graphs, we also removed it for each domain controller.
+- **Delegation of groups.** The relationship `AllowedToDelegate` could start at a group and end at an OU. In Windows, this delegation is [an attribute of one user or computer](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-ada2/86261ca1-154c-41fb-8e5f-c6446e77daaa). In version 2.5.0, it starts at an enabled user in the group and ends at an enabled computer in the OU. Without such a user or computer, we add no relationship.
+
+For the same settings and seed, all objects and all other relationships of the on-premises part stay the same. The next table has the share of regular users with a path to `DOMAIN ADMINS` in graphs of `generate`. Regular users are the enabled users in tier 2, the tier without administrators.
+
+| Settings | Seeds | Regular users | Version 2.4.0 | Version 2.5.0 |
+|---|---|---|---|---|
+| Default | 101 to 120 | 2,247 | 27.5% | 14.0% |
+| `secure_1k` | 101 to 120 | 8,649 | 0.49% | 0.46% |
+| `secure_5k` | 101 to 120 | 34,149 | 0.01% | 0.01% |
+| `secure_10k` | 101 to 120 | 56,384 | 0.04% | 0.04% |
+| `secure_50k` | 101 to 105 | 64,102 | 0.02% | 0.02% |
+| `secure_100k` | 101 to 105 | 142,239 | 0.02% | 0.02% |
+| `vul_1k` | 101 to 120 | 8,551 | 96.5% | 98.6% |
+| `vul_5k` | 101 to 120 | 30,729 | 100.0% | 95.7% |
+| `vul_10k` | 101 to 120 | 50,119 | 100.0% | 96.8% |
+| `vul_50k` | 101 to 105 | 63,066 | 100.0% | 99.9% |
+| `vul_100k` | 101 to 105 | 126,435 | 100.0% | 99.9% |
+
+The values of version 2.4.0 include the paths through the wrong relationships. In `vul_1k`, the share rises, because more different groups are members of admin groups by mistake in version 2.5.0. The `secure_*` presets have no group in an admin group by mistake, so only the other two corrections change them.
 
 ## Certificate services (AD CS)
 
@@ -213,11 +241,70 @@ The exporter leaves out the escalations and the other relationships that BloodHo
 
 **Sources and assumptions.** Microsoft estimates that 30% to 40% of the environments with AD CS have at least one severe misconfiguration ([source](https://techcommunity.microsoft.com/blog/microsoftthreatprotectionblog/3980265)), and we use 35%. The estimate does not give the share of each class. The weights of the classes, the templates of the organization, the groups with rights on them and the details of the five further classes are our assumption. We follow the [default templates](https://learn.microsoft.com/en-us/windows-server/identity/ad-cs/certificate-template-concepts) of Microsoft, but simplify their access rights. The classes ESC2, ESC5, ESC7, ESC8, ESC11, ESC12 and ESC15 are missing. The command `generate_hybrid_v2` also writes a file with the on-premises part only, which has no AD CS.
 
+## Cloud content and agent identities
+
+By default, a tenant of `generate_hybrid_v2` has only synchronized users and non-human identities. Two further parts add the objects and rights that an attacker uses in Entra ID and Azure. The first part, cloud content, adds directory roles, administrators, groups, subscriptions, virtual machines, key vaults and applications. The second part adds agent identities, which are the accounts of AI agents in [Microsoft Entra Agent ID](https://learn.microsoft.com/en-us/entra/agent-id/). Both parts are off by default, and agent identities need the cloud content:
+
+```json
+"CloudContent": {"enabled": 1},
+"AgentIdentity": {"enabled": 1}
+```
+
+When you switch on a part, all other objects and relationships of the graph stay the same for the same seed. You can therefore compare two graphs that differ only in one part or only in the misconfigurations.
+
+| Setting of `CloudContent` | Default | Meaning |
+|---|---|---|
+| `enabled` | 0 | 1 adds cloud content to every tenant. |
+| `nGlobalAdmins` | 3 | Number of accounts with the role Global Administrator. Seven other administrator roles have one account each. |
+| `nSubscriptions` | 3 | Number of Azure subscriptions, each with two to four resource groups. |
+| `usersPerGroup` | 15 | One group is created for this number of users of the tenant. |
+| `usersPerVM`, `usersPerKeyVault` | 20, 60 | The same for virtual machines and key vaults. |
+| `misconfigured` | `good` 10, `average` 35, `poor` 70 | Chance in percent that a tenant has misconfigurations, for each security posture. |
+| `nMisconfigurations` | 1 | Number of misconfigurations in such a tenant. |
+
+An agent does not have credentials of its own. They belong to its blueprint, which is the template of one or more agents. An account that controls a blueprint therefore controls all its agents. Microsoft requires a sponsor, who is responsible for the agent, and an owner is optional.
+
+| Setting of `AgentIdentity` | Default | Meaning |
+|---|---|---|
+| `enabled` | 0 | 1 adds agent identities to every tenant. |
+| `usersPerBlueprint` | 50 | One blueprint is created for this number of users of the tenant. |
+| `agentsPerBlueprint` | [1, 5] | Smallest and largest number of agents of a blueprint. |
+| `ownedBlueprints`, `ownedAgents` | 60, 20 | Share of blueprints and of agents with an owner, in percent. |
+| `agentUsers` | 30 | Share of agents with a user account of their own, in percent. |
+| `inheritablePermissions` | 60 | Share of blueprints whose agents inherit the permissions of the blueprint, in percent. |
+| `delegatedGrants` | 30 | Share of agents that can act for one to three users, in percent. |
+| `misconfigured`, `nMisconfigurations` | as above | The same settings for the misconfigurations of agents. |
+
+The misconfigurations give a right to an ordinary user, who is no administrator in Active Directory, or to an ordinary group:
+
+| Part | Misconfiguration | Consequence |
+|---|---|---|
+| Cloud content | A synchronized user has a role that controls the tenant. | The password of an on-premises account gives control of the tenant. |
+| Cloud content | A user owns an application with a permission that controls the tenant. | The user adds a secret to the application and logs in as the application. |
+| Cloud content | A group is owner of a subscription. | Every member controls all resources in the subscription. |
+| Agents | An agent has the role AI Administrator, and a user owns its blueprint. | The user can add credentials to every blueprint of the tenant. |
+| Agents | An agent is contributor on a subscription, and a user owns its blueprint. | The user controls all resources in the subscription. |
+
+Consider these points when you search for attack paths:
+
+- Relationships with the property `traversable` set to `false` give no control of an object, and an attack path must not follow them. They are `AZAgent_Sponsors`, `HasAppPermission`, the three relationships of a delegated permission, and the permissions of Microsoft Graph such as `AZMGGroup_ReadWrite_All`.
+- Relationships with the property `computed` set to `true` follow from roles and permissions, for example `AZResetPassword`. We compute them with the conditions of BloodHound CE 9.11.2, and the exporter leaves them out, because BloodHound computes them itself.
+- A delegated permission is an object of the type `DelegatedGrant`, because it holds only for one agent together with one user.
+- The older AI agents with the property `isAIAgent` are ordinary service principals. They stay in the graph and are not agent identities.
+
+BloodHound CE has no types for agent identities. Before you upload a graph with agents, install the two files in the folder `bloodhound_schemas` on the page OpenGraph Management, or send each file to the address `/api/v2/extensions` with the method PUT. The server needs the feature `opengraph_extension_management`. Without these files, you can query agents with Cypher, but the pathfinding does not pass through them.
+
+**Sources and assumptions.** The roles and their identifiers come from [Microsoft's list](https://learn.microsoft.com/en-us/entra/identity/role-based-access-control/permissions-reference). Agents get only roles and permissions that [Microsoft allows for agents](https://learn.microsoft.com/en-us/entra/agent-id/authorization-agent-id). The types with the prefix `AZAgent_` follow the [documentation of SpecterOps](https://github.com/SpecterOps/bloodhound-docs/tree/main/docs/openhound/collectors/entra-agents) for BloodHound Enterprise. That extension is in beta, so the names can change.
+
+We model blueprints that can have several agents, and not the variant in which a blueprint and its only agent share one identifier. The service principal of an agent has no relationship `AZContains` from the tenant. With this relationship, BloodHound would compute that an application administrator can add a secret to the agent, which is not possible.
+
+We found no public data on the number of agents, their owners, their rights or the frequency of these misconfigurations, so all numbers in the two tables of settings are our assumptions. We also assume that only teams of Engineering, IT and Operations have rights on Azure resources. In 20 graphs with the default settings of both parts, a regular user had a path to control of the tenant in 14 of 60 tenants. Without misconfigurations, no tenant had such a path.
+
 ## Hybrid mode in detail
 
 > **The hybrid part is experimental.** We did not compare its graphs with the data of a real network, and the following content is missing:
 >
-> - `generate_hybrid_v2` creates no roles, groups, subscriptions, key vaults or virtual machines in Entra ID.
+> - `generate_hybrid_v2` creates roles, groups and Azure resources in a tenant only if you switch on the [cloud content](#cloud-content-and-agent-identities). Azure virtual machines have no connection to the computers of Active Directory.
 > - `run.py` creates no permissions, sessions, roles or misconfigurations. Its synchronized cloud users belong to no group, and its non-human identities have no edges.
 > - In `generate_hybrid_v2`, the servers for synchronization, PTA and ADFS are separate types of objects, not computers. They belong to no OU and no group.
 >
@@ -265,15 +352,16 @@ python bloodhound_exporter.py --jsonl <path-to-graph-file> \
 
 Upload the resulting `*_bloodhound.zip` via BloodHound CE (v8.0.0 or later) → **Upload Files**. For full support of these files, BloodHound CE needs [PostgreSQL as its graph database](https://bloodhound.specterops.io/opengraph/developer/graph-data).
 
-Objects and edges that have no type in BloodHound get the prefix `ADSynth_`, for example `ADSynth_SyncIdentity`. You can query them with Cypher, but the pathfinding of BloodHound does not follow these edges. BloodHound computes `AdminTo`, `CanRDP`, `ExecuteDCOM` and `CanPSRemote` itself, so the exporter writes these rights as members of the local groups of each computer. It computes the escalations of [AD CS](#certificate-services-ad-cs) as well, so the exporter leaves them out. BloodHound also computes `AZAddMembers`, `AZAddSecret` and `AZResetPassword` itself, but only from roles, so these edges get the prefix too.
+Objects and edges that have no type in BloodHound get the prefix `ADSynth_`, for example `ADSynth_SyncIdentity`. You can query them with Cypher, but the pathfinding of BloodHound does not follow these edges. BloodHound computes `AdminTo`, `CanRDP`, `ExecuteDCOM` and `CanPSRemote` itself, so the exporter writes these rights as members of the local groups of each computer. It computes the escalations of [AD CS](#certificate-services-ad-cs) as well, so the exporter leaves them out. BloodHound also computes `AZAddMembers`, `AZAddSecret` and `AZResetPassword` itself, but only from roles. In the graphs of `generate_azure`, these edges do not follow from roles, so they get the prefix too. In the graphs of `generate_hybrid_v2`, they follow from the [cloud content](#cloud-content-and-agent-identities), and the exporter leaves them out.
 
 ## Testing
 
 ```
 python tests/test_week2.py    # 48 tests — topology generators
 python tests/test_week3.py    # 60 tests — principals, NHIs, invariants
-python tests/test_regressions.py    # 170 tests — interactive commands, exports, corrected defects
+python tests/test_regressions.py    # 183 tests — interactive commands, exports, corrected defects
 python tests/test_certificate_services.py    # 113 tests — AD CS, with a second calculation of every escalation
+python tests/test_cloud_and_agents.py    # 109 tests — cloud content and agent identities, with a second calculation
 ```
 
 The first three suites include CLI end-to-end checks against `run.py` and exercise the deterministic-seed contract.
@@ -295,10 +383,12 @@ adsynth/
   helpers/, utils/        Names pools, parameter access, DN helpers, …
 run.py                    Batch CLI for the hybrid v2 pipeline
 bloodhound_exporter.py    Stand-alone BloodHound CE exporter
+bloodhound_schemas/       Two files for the types of agent identities in BloodHound CE
 params_template.json      Parameter template for setparams
 params_list.xlsx          Parameter documentation
 docs/Neo4J_guides.pdf     Neo4j + APOC installation guide
-tests/                    Test suites (test_week2.py, test_week3.py, test_regressions.py, test_certificate_services.py)
+tests/                    Test suites (test_week2.py, test_week3.py, test_regressions.py, test_certificate_services.py,
+                          test_cloud_and_agents.py)
 ```
 
 ## Citing ADSynth

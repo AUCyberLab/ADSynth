@@ -1,5 +1,5 @@
 import random
-from adsynth.DATABASE import LOCAL_ADMINS, NODE_GROUPS, PAW_TIERS, edge_operation, get_node_index
+from adsynth.DATABASE import EDGES, LOCAL_ADMINS, NODE_GROUPS, NODES, PAW_TIERS, edge_operation, get_node_index
 from adsynth.adsynth_templates.admin_groups import get_admin_groups
 from adsynth.adsynth_templates.permissions import get_non_acls_list
 from adsynth.entities.acls import cn
@@ -8,6 +8,41 @@ from adsynth.helpers.metagraph_extractor import extract_hyperedges
 from adsynth.helpers.objects import add_sub_objects
 from adsynth.templates.acls import get_acls_list
 from adsynth.utils.parameters import get_dict_param_value, get_perc_param_value
+
+
+def add_delegation(group_index, ou_index, own_random):
+    """
+    Give one enabled account of a group constrained delegation to one computer in an OU.
+
+    Constrained delegation is an attribute of a single user or computer, and it lists services on single
+    computers. Up to version 2.4.0, the relationship started at the group itself and ended at the OU.
+    https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-ada2/86261ca1-154c-41fb-8e5f-c6446e77daaa
+    A group without such an account and an OU without a computer get no relationship.
+    """
+    index = {node["id"]: i for i, node in enumerate(NODES)}
+    inside = {"MemberOf": {}, "Contains": {}}       # group -> members, OU -> objects
+    for edge in EDGES:
+        start, end = edge["start"]["id"], edge["end"]["id"]
+        if edge["label"] == "MemberOf":
+            inside["MemberOf"].setdefault(index[end], []).append(index[start])
+        elif edge["label"] == "Contains":
+            inside["Contains"].setdefault(index[start], []).append(index[end])
+
+    def find(top, relationship, kind):
+        found, seen, stack = [], {top}, [top]
+        while stack:
+            for item in inside[relationship].get(stack.pop(), []):
+                if item not in seen:
+                    seen.add(item)
+                    stack.append(item)
+                    if kind in NODES[item]["labels"] and NODES[item]["properties"].get("enabled") is not False:
+                        found.append(item)
+        return sorted(found)
+
+    accounts, computers = find(group_index, "MemberOf", "User"), find(ou_index, "Contains", "Computer")
+    if accounts and computers:
+        edge_operation(own_random.choice(accounts), own_random.choice(computers), "AllowedToDelegate",
+                       ["isacl", "isInherited"], [False, False])
 
 
 def create_control_management_permissions(domain_name, nTiers, is_acl, parameters):
@@ -35,6 +70,8 @@ def create_control_management_permissions(domain_name, nTiers, is_acl, parameter
     locations = get_locations(parameters)
     perc_target = get_perc_param_value(permission_type, permission_percentage_call, parameters)
 
+    own_random = random.Random(repr(random.getstate()))     # for the delegation, without a change to later choices
+
     # Permission generation
     for i in range(nTiers):
         if is_acl:
@@ -61,7 +98,10 @@ def create_control_management_permissions(domain_name, nTiers, is_acl, parameter
                 except:
                     continue
                 end_index = get_node_index(f"{cn(target, domain_name)}_OU", "name")
-                edge_operation(start_index, end_index, rel_type, props, values)
+                if rel_type == "AllowedToDelegate":
+                    add_delegation(start_index, end_index, own_random)
+                else:
+                    edge_operation(start_index, end_index, rel_type, props, values)
 
 def assign_administration_to_admin_principals(domain_name, nTiers, convert_to_digraph = 0):
     rel_type = "AdminTo"

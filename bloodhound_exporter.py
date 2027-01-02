@@ -34,8 +34,17 @@ Edges that BloodHound computes itself:
   ADCSESC6b, ADCSESC9a, ADCSESC9b, ADCSESC10a, ADCSESC10b, ADCSESC13, ADCSESC16
       The properties of the certificate authorities, the templates and the
       domain controllers, and the rights on them and on accounts.
-  AZAddMembers, AZAddSecret, AZResetPassword
-      BloodHound derives them from roles only, so they have the prefix ADSynth_.
+  AZAddMembers, AZAddSecret, AZAddOwner, AZResetPassword, AZGlobalAdmin,
+  AZPrivilegedRoleAdmin, AZPrivilegedAuthAdmin and the types AZMGAdd... and
+  AZMGGrant... with the property "computed"
+      The directory roles, their holders and the permissions of Microsoft
+      Graph. BloodHound derives these edges from nothing else, so the edges of
+      generate_azure, which have no such property, get the prefix ADSynth_.
+
+Agent identities:
+  BloodHound CE does not know the types AZAgent_... and ADSynth_.... Its path
+  search follows them only after you install the two schemas in the folder
+  bloodhound_schemas.
 
 Usage:
   python bloodhound_exporter.py --jsonl generated_datasets/myrun/graph.jsonl --run-id myrun
@@ -83,6 +92,10 @@ NODE_KINDS: Dict[str, Tuple[str, ...]] = {
     "AZKeyVault":         ("AZKeyVault", "AZBase"),
     "AZSubscription":     ("AZSubscription", "AZBase"),
     "AZManagementGroup":  ("AZManagementGroup", "AZBase"),
+    "AZResourceGroup":    ("AZResourceGroup", "AZBase"),
+    **{kind: (kind, "AZBase") for kind in (
+        "AZAgent_Blueprint", "AZAgent_BlueprintPrincipal", "AZAgent_Identity", "AZAgent_AgentUser")},
+    "DelegatedGrant":     (CUSTOM_PREFIX + "DelegatedGrant", "AZBase"),
 }
 
 # ADSynth edge type -> kind in BloodHound
@@ -96,6 +109,14 @@ EDGE_KINDS: Dict[str, str] = {
         "OIDGroupLink", "PublishedTo", "RootCAFor", "DCFor", "WriteAltSecurityIdentities",
         "AZContains", "AZHasRole", "AZKeyVaultContributor", "AZMemberOf",
         "AZOwns", "AZRunsAs", "AZVMContributor",
+        "AZContributor", "AZGetCertificates", "AZGetKeys", "AZGetSecrets", "AZManagedIdentity",
+        "AZOwner", "AZUserAccessAdministrator", "AZVMAdminLogin",
+        "AZMGApplication_ReadWrite_All", "AZMGAppRoleAssignment_ReadWrite_All",
+        "AZMGGroup_ReadWrite_All", "AZMGGroupMember_ReadWrite_All",
+        "AZMGRoleManagement_ReadWrite_Directory",
+        "AZAgent_AddBlueprintCredential", "AZAgent_BlueprintOwns", "AZAgent_HasAgentUser",
+        "AZAgent_HasBlueprintPrincipal", "AZAgent_IdentityIsServicePrincipal", "AZAgent_Owns",
+        "AZAgent_Sponsors",
     )},
     "GpLink":          "GPLink",
     "Owns":            "OwnsRaw",
@@ -130,6 +151,11 @@ PROPERTY_NAMES = {
     "roletemplateid": "templateid",
     "roleid": "templateid",
 }
+
+# Type of the service principal of an agent. An agent identity has no credentials of its own, but
+# BloodHound would compute the right to add a secret to every service principal that a tenant contains.
+# We therefore export no AZContains for it. The tenant contains its blueprint instead.
+AGENT_TYPE = "ServiceIdentity"
 
 # Properties that are lists in BloodHound, but text with commas in some graphs
 LIST_PROPERTIES = ("serviceprincipalnames", "sidhistory")
@@ -224,7 +250,7 @@ def _convert_nodes(nodes: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
             clean["collected"] = True       # BloodHound analyzes only collected domains
         if kind == "User":
             clean.setdefault("samaccountname", str(props.get("name", "")).split("@")[0])
-        if kind == "AZServicePrincipal":
+        if kind == "AZServicePrincipal" and clean.get("serviceprincipaltype") != AGENT_TYPE:
             clean["serviceprincipaltype"] = (
                 "ManagedIdentity" if _node_type(node) == "ManagedIdentity" else "Application")
         if kind == "AZRole":
@@ -321,7 +347,7 @@ def convert_graph(nodes: List[Dict[str, Any]], edges: List[Dict[str, Any]]) -> D
     for rel_type, start, end, props in triples:
         start_id, end_id = records[start]["id"], records[end]["id"]
 
-        if rel_type in COMPUTED_EDGES:
+        if rel_type in COMPUTED_EDGES or (props or {}).get("computed"):
             continue
 
         if rel_type in LOCAL_GROUPS:
@@ -361,8 +387,9 @@ def convert_graph(nodes: List[Dict[str, Any]], edges: List[Dict[str, Any]]) -> D
     # BloodHound finds the objects of a tenant through AZContains
     for node_id, record in records.items():
         tenant_id = record["properties"].get("tenantid")
-        if (tenant_id and "AZBase" in record["kinds"] and kind_of(node_id) != "AZTenant"
-                and node_id not in contained):
+        if (tenant_id and "AZBase" in record["kinds"] and node_id not in contained
+                and kind_of(node_id) not in ("AZTenant", CUSTOM_PREFIX + "DelegatedGrant")
+                and record["properties"].get("serviceprincipaltype") != AGENT_TYPE):
             add_edge(tenant_id, "AZContains", record["id"])
 
     if without_computer:

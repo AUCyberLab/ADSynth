@@ -1,0 +1,79 @@
+{
+  "schema": {
+    "name": "ADSynthAgents",
+    "display_name": "Agent identities in ADSynth graphs",
+    "version": "v1.0.0",
+    "namespace": "AZAgent"
+  },
+  "node_kinds": [
+    {
+      "name": "AZAgent_Blueprint",
+      "display_name": "Agent Blueprint",
+      "description": "Template of one or more agents, which holds their credentials",
+      "is_display_kind": true,
+      "icon": "clone",
+      "color": "#F2C14E"
+    },
+    {
+      "name": "AZAgent_BlueprintPrincipal",
+      "display_name": "Agent Blueprint Principal",
+      "description": "Principal of a blueprint in a tenant",
+      "is_display_kind": true,
+      "icon": "id-badge",
+      "color": "#C5A3E0"
+    },
+    {
+      "name": "AZAgent_Identity",
+      "display_name": "Agent Identity",
+      "description": "Identity with which an agent logs in",
+      "is_display_kind": true,
+      "icon": "robot",
+      "color": "#7FC8A9"
+    },
+    {
+      "name": "AZAgent_AgentUser",
+      "display_name": "Agent User",
+      "description": "Optional user account of an agent",
+      "is_display_kind": true,
+      "icon": "user-gear",
+      "color": "#8EC6E6"
+    }
+  ],
+  "relationship_kinds": [
+    {
+      "name": "AZAgent_AddBlueprintCredential",
+      "description": "The directory role can add a credential to the blueprint and log in as each of its agents",
+      "is_traversable": true
+    },
+    {
+      "name": "AZAgent_BlueprintOwns",
+      "description": "The credentials of the blueprint give access to the agent",
+      "is_traversable": true
+    },
+    {
+      "name": "AZAgent_HasAgentUser",
+      "description": "The agent can log in with this user account",
+      "is_traversable": true
+    },
+    {
+      "name": "AZAgent_HasBlueprintPrincipal",
+      "description": "The credentials of the blueprint give access to its principal",
+      "is_traversable": true
+    },
+    {
+      "name": "AZAgent_IdentityIsServicePrincipal",
+      "description": "The agent identity and the service principal are one identity",
+      "is_traversable": true
+    },
+    {
+      "name": "AZAgent_Owns",
+      "description": "The owner can manage the blueprint or the agent",
+      "is_traversable": true
+    },
+    {
+      "name": "AZAgent_Sponsors",
+      "description": "The sponsor can disable or delete the object and change its sponsors, and gets no control of it",
+      "is_traversable": false
+    }
+  ]
+}

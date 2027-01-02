@@ -3,6 +3,7 @@ from adsynth.adsynth_templates.admin_groups import get_admin_groups
 from adsynth.adsynth_templates.permissions import get_non_acls_list
 from adsynth.entities.acls import cn
 from adsynth.helpers.getters import get_locations, get_misconfig_dict_param_value
+from adsynth.synthesizer.permissions import add_delegation
 from adsynth.templates.acls import get_acls_list
 from adsynth.templates.groups import get_departments_list
 from adsynth.utils.parameters import get_dict_param_value, get_int_param_value, get_perc_param_value
@@ -153,6 +154,7 @@ def create_misconfig_permissions_on_groups(domain, nTiers, security_level, param
     departments_probs = get_dict_param_value("Group", "departmentProbability", parameters)
     departments_list = get_departments_list(departments_probs)
     locations = get_locations(parameters)
+    own_random = random.Random(repr(random.getstate()))     # for the delegation, without a change to later choices
 
     # For loop to generate misconfig
     for i in range(num_misconfig):
@@ -223,9 +225,23 @@ def create_misconfig_permissions_on_groups(domain, nTiers, security_level, param
                         
         start_index = get_node_index(cn(group_name, domain) + "_Group", "name")
         end_index = get_node_index(cn(target_ou_name, domain) + "_OU", "name")
-        edge_operation(start_index, end_index, rel_type)
+        if rel_type == "AllowedToDelegate":
+            add_delegation(start_index, end_index, own_random)
+        else:
+            edge_operation(start_index, end_index, rel_type)
 
 def create_misconfig_group_nesting(domain, nTiers, security_level, parameters, num_groups):
+    """
+    Make regular security groups members of admin groups.
+
+    Up to version 2.4.0, half of these groups were distribution groups. Such a group is not security-enabled,
+    so Windows follows no membership through it, and its members get no rights of the admin group.
+    https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-drsr/86047784-82f7-4729-a17a-2b615ebc709b
+    We still take the old random numbers and discard them, so that all later choices stay the same. The
+    security groups in place of the distribution groups have random numbers of their own. We derive their seed
+    from the state of the common ones, which does not advance.
+    """
+    own_random = random.Random(repr(random.getstate()))
     misconfig_perc = get_perc_param_value("perc_misconfig_nesting_groups", security_level, parameters) / 100
     num_misconfig = int(misconfig_perc * num_groups)
 
@@ -235,15 +251,14 @@ def create_misconfig_group_nesting(domain, nTiers, security_level, parameters, n
     locations = get_locations(parameters)
 
     for i in range(num_misconfig):
-        # Determine a non-admin/regular group
-        # Choose a tier and group type
+        # Determine a non-admin/regular security group
         lowest_tier_no_admin = min(2, nTiers - 1)
         regular_group_tier = random.randrange(lowest_tier_no_admin, nTiers)
         group_type = random.choice(["Distribution", "Security"])
         if group_type == "Distribution":
-            d = random.choice(departments_list)
-            l = random.choice(locations)
-            regular_group_name = cn(f"T{regular_group_tier} Distribution {d}_{l}", domain)
+            random.choice(departments_list)
+            random.choice(locations)
+            regular_group_name = own_random.choice(SECURITY_GROUPS[regular_group_tier])
         else:
             regular_group_name = random.choice(SECURITY_GROUPS[regular_group_tier])
         

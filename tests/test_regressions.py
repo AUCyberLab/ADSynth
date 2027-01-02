@@ -12,7 +12,8 @@ Tests:
   2.  On-premises graph: one node per object, direction of sessions,
       compromised users, several graphs in one session, reset, directed graph,
       domain names, unusual but valid settings, members of groups, random
-      numbers of the nested groups
+      numbers of the nested groups, relationships that give no rights in
+      Windows (distribution groups, ACCOUNT OPERATORS, delegation of groups)
   3.  Settings of the interactive program: the shares of permission types take
       effect, and the program reads every setting
   4.  Entra ID and hybrid graph: one edge format, direction of AZContains,
@@ -313,6 +314,132 @@ def test_nesting_random_numbers():
     DATABASE.reset_DB()
 
 
+def test_rights_of_windows(folder):
+    """Relationships up to version 2.4.0 that give no rights in Windows: see the three functions with a source."""
+    print("\n── Rights that Windows does not give ───────────────────────────────")
+    with open(os.path.join(REPO, "adsynth", "experiment_params", "vul_1k.json"), encoding="utf-8") as fh:
+        preset = json.load(fh)
+    # More wrong rights of local admin groups, and most of them no ACLs, because a delegation is rare otherwise
+    preset["Group"]["nLocalAdminsPerDepartment"] = [30, 40]
+    preset["perc_misconfig_permissions_on_groups"]["Customized"] = 100
+    preset["misconfig_group"] = {**preset.get("misconfig_group", {}), "acl_ratio": 20}
+    for text, directed in (("normal graph", 0), ("directed graph", 1)):
+        problems, counts = {name: [] for name in ("distribution", "operators", "delegation")}, Counter()
+        for seed in (1, 2, 3):
+            nodes, edges = run_command(folder, "generate", dict(copy.deepcopy(preset), seed=seed, convert_to_directed_graphs=directed))
+            name = {n["id"]: n["properties"]["name"].split("@")[0] for n in nodes}
+            kind = {n["id"]: type_of(n["labels"]) for n in nodes}
+            ends = {label: {} for label in ("MemberOf", "Contains")}
+            for e in edges:
+                if e["label"] in ends:
+                    ends[e["label"]].setdefault(e["start"]["id"], set()).add(e["end"]["id"])
+            dc_ou = next(i for i in name if kind[i] == "OU" and name[i] == "DOMAIN CONTROLLERS")
+            protected = {dc_ou} | ends["Contains"][dc_ou]
+            counts["domain controllers"] += len(protected) - 1
+            wrong_members = set()
+            for e in edges:
+                start, label, end = e["start"]["id"], e["label"], e["end"]["id"]
+                if kind[start] == "Group" and re.match(r"T\d Distribution ", name[start]):
+                    problems["distribution"].append((name[start], label, name[end]))
+                if label == "MemberOf" and re.match(r"T2_.*_Folder\d+_", name[start]) and not name[end].startswith("T2_"):
+                    wrong_members.add((start, end))
+                if name[start] == "ACCOUNT OPERATORS":
+                    counts["rights of operators"] += kind[end] in ("OU", "Computer")
+                    if end in protected:
+                        problems["operators"].append((label, name[end]))
+                if name[start] == "DOMAIN ADMINS" and label == "GenericAll":
+                    counts["rights of administrators"] += end == dc_ou
+                if label == "AllowedToDelegate":
+                    counts["delegations"] += 1
+                    if kind[start] not in ("User", "Computer") or kind[end] != "Computer":
+                        problems["delegation"].append((kind[start], kind[end]))
+            groups = sum(k == "Group" and re.match(r"T2[ _]", name[i]) is not None and "Admin" not in name[i].split(" Local")[0]
+                         for i, k in kind.items())
+            # A few draws give the same pair of groups again
+            share = len(wrong_members) / (preset["perc_misconfig_nesting_groups"]["Customized"] / 100 * groups)
+            counts["right share"] += 0.8 < share < 1.2
+        check(f"{text}: no distribution group is a member of a group or has a right", not problems["distribution"], problems["distribution"][:3])
+        check(f"{text}: the share of security groups in admin groups follows the setting", counts["right share"] == 3, (share, groups))
+        check(f"{text}: ACCOUNT OPERATORS have no right on the OU DOMAIN CONTROLLERS and the computers in it",
+              not problems["operators"] and counts["domain controllers"] >= 3 and counts["rights of operators"] > 10
+              and counts["rights of administrators"] == 3, (problems["operators"][:3], counts))
+        check(f"{text}: a delegation starts at an account and ends at a computer",
+              not problems["delegation"] and counts["delegations"] > 10, (problems["delegation"][:3], counts["delegations"]))
+
+
+def test_corrected_rights_random_numbers():
+    """The corrections take the same common random numbers as version 2.4.0, so the rest of a graph stays."""
+    print("\n── Random numbers of the corrected rights ──────────────────────────")
+    from adsynth import DATABASE
+    from adsynth.adsynth_templates.admin_groups import get_admin_groups
+    from adsynth.helpers.getters import get_locations
+    from adsynth.synthesizer.misconfig import create_misconfig_group_nesting
+    from adsynth.synthesizer.permissions import add_delegation
+    from adsynth.templates.groups import get_departments_list
+    from adsynth.utils.parameters import get_dict_param_value
+
+    def add(label, name, **properties):
+        name += "@TESTLAB.LOCALE"
+        values = {"labels": label, "name": name, "objectid": f"{label} {name}", **properties}
+        return DATABASE.node_operation(label, list(values), list(values.values()), values["objectid"])
+
+    parameters, security = {"perc_misconfig_nesting_groups": {"Customized": 50}}, [f"T2_IT_Folder{i}_Full" for i in range(30)]
+
+    def nest(seed):
+        DATABASE.reset_DB()
+        DATABASE.SECURITY_GROUPS.extend([[], [], [name + "@TESTLAB.LOCALE" for name in security]])
+        for name in security + [group for tier in range(3) for group in get_admin_groups(tier)]:
+            add("Group", name)
+        random.seed(seed)
+        create_misconfig_group_nesting("TESTLAB.LOCALE", 3, "Customized", parameters, 60)
+        names = {n["id"]: n["properties"]["name"] for n in DATABASE.NODES}
+        return random.random(), [(names[e["start"]["id"]], names[e["end"]["id"]]) for e in DATABASE.EDGES]
+
+    def next_number_of_2_4_0(seed):
+        departments = get_departments_list(get_dict_param_value("Group", "departmentProbability", parameters))
+        random.seed(seed)
+        for _ in range(30):
+            tier = random.randrange(2, 3)
+            if random.choice(["Distribution", "Security"]) == "Distribution":
+                random.choice(departments)
+                random.choice(get_locations(parameters))
+            else:
+                random.choice(security)
+            random.choice(get_admin_groups(random.randrange(0, tier + 1)))
+        return random.random()
+
+    results = {seed: nest(seed) for seed in range(1, 6)}
+    check("The random numbers after the nesting in admin groups are those of version 2.4.0",
+          all(number == next_number_of_2_4_0(seed) for seed, (number, _) in results.items()))
+    check("This nesting is the same for the same seed and differs between seeds",
+          all(nest(seed) == result for seed, result in results.items())
+          and len({str(edges) for _, edges in results.values()}) == 5)
+
+    DATABASE.reset_DB()
+    group, inner, empty, other = (add("Group", name) for name in ("ADMINS", "INNER", "EMPTY", "OTHER"))
+    ou, sub_ou, empty_ou = (add("OU", name) for name in ("DEVICES", "CITY", "NOTHING"))
+    people = {name: add("User", name, enabled=name != "DISABLED") for name in ("DIRECT", "NESTED", "DISABLED", "STRANGER")}
+    computers = {name: add("Computer", name, enabled=name != "OFF") for name in ("PC", "SERVER", "OFF", "ELSEWHERE")}
+    for start, label, end in ((people["DIRECT"], "MemberOf", group), (people["DISABLED"], "MemberOf", group), (inner, "MemberOf", group),
+                              (people["NESTED"], "MemberOf", inner), (group, "MemberOf", inner), (people["STRANGER"], "MemberOf", other),
+                              (people["DISABLED"], "MemberOf", empty), (ou, "Contains", sub_ou), (ou, "Contains", computers["PC"]),
+                              (sub_ou, "Contains", computers["SERVER"]), (sub_ou, "Contains", computers["OFF"])):
+        DATABASE.edge_operation(start, end, label)
+    before, state = len(DATABASE.EDGES), random.getstate()
+    for seed in range(40):
+        add_delegation(group, ou, random.Random(seed))
+    new = {(e["start"]["id"], e["label"], e["end"]["id"]) for e in DATABASE.EDGES[before:]}
+    ids = [n["id"] for n in DATABASE.NODES]
+    check("A delegation uses every enabled account of the group and every enabled computer in the OU",
+          new == {(ids[people[a]], "AllowedToDelegate", ids[computers[c]]) for a in ("DIRECT", "NESTED") for c in ("PC", "SERVER")}, new)
+    before = len(DATABASE.EDGES)
+    add_delegation(empty, ou, random.Random(1))
+    add_delegation(group, empty_ou, random.Random(1))
+    check("A group without an enabled account and an OU without a computer get no delegation", len(DATABASE.EDGES) == before)
+    check("A delegation takes no common random number", random.getstate() == state)
+    DATABASE.reset_DB()
+
+
 def check_directed_graph(command, graph):
     """In a directed graph, a right on an OU is also a right on every object in it, and no other right occurs."""
     name = {n["id"]: n["properties"].get("name", "").split("@")[0] for n in graph[0]}
@@ -390,6 +517,8 @@ def test_settings(folder):
     parameters, read = copy.deepcopy(DEFAULT_CONFIGURATIONS), set()
     parameters["misconfig_group"]["acl_ratio"] = 100    # otherwise the program rarely needs the next setting
     parameters["ADCS"].update(enabled=1, misconfigured=100)
+    for section in ("CloudContent", "AgentIdentity"):
+        parameters[section].update(enabled=1, misconfigured={"good": 100, "average": 100, "poor": 100})
     for command, level in (("generate", "Customized"), ("generate", "Low"), ("generate", "High"),
                            ("generate_azure", "Customized"), ("generate_hybrid_v2", "Customized")):
         run_command(folder, command, ReadRecorder(parameters, read), level)
@@ -1116,6 +1245,8 @@ def main():
         graph_v2 = dict(graphs).get("generate_hybrid_v2", ([], []))
         attempt(test_reset)
         attempt(test_nesting_random_numbers)
+        attempt(test_rights_of_windows, folder("rights_of_windows"))
+        attempt(test_corrected_rights_random_numbers)
         attempt(test_on_premises_settings, folder("on_premises_settings"))
         attempt(test_settings, folder("settings"))
         attempt(test_source_files)

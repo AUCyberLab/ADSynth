@@ -234,6 +234,36 @@ DEFAULT_CONFIGURATIONS = {
             "Mixed": 10
         },
         "syncPercentage": 80
+    },
+    "CloudContent": {
+        "enabled": 0,               # 1 adds roles, groups, Azure resources and applications to each tenant
+        "nGlobalAdmins": 3,
+        "nSubscriptions": 3,
+        "usersPerGroup": 15,        # one group for 15 users of the tenant
+        "usersPerVM": 20,
+        "usersPerKeyVault": 60,
+        "misconfigured": {          # chance in percent that a tenant has misconfigurations
+            "good": 10,
+            "average": 35,
+            "poor": 70
+        },
+        "nMisconfigurations": 1     # their number in such a tenant
+    },
+    "AgentIdentity": {
+        "enabled": 0,               # 1 adds agents of Microsoft Entra Agent ID. Needs CloudContent
+        "usersPerBlueprint": 50,
+        "agentsPerBlueprint": [1, 5],
+        "ownedBlueprints": 60,      # share in percent
+        "ownedAgents": 20,
+        "agentUsers": 30,
+        "inheritablePermissions": 60,
+        "delegatedGrants": 30,
+        "misconfigured": {
+            "good": 10,
+            "average": 35,
+            "poor": 70
+        },
+        "nMisconfigurations": 1
     }
 }
 

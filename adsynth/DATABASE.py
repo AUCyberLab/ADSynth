@@ -179,6 +179,14 @@ NODE_GROUPS = {
     "AZKeyVault": list(),
     "AZVM": list(),
 
+    # --- Cloud content and agent identities of generate_hybrid_v2 ---
+    "AZResourceGroup": list(),
+    "AZAgent_Blueprint": list(),
+    "AZAgent_BlueprintPrincipal": list(),
+    "AZAgent_Identity": list(),
+    "AZAgent_AgentUser": list(),
+    "DelegatedGrant": list(),
+
     # --- NEW: Hybrid seam node types (Week 1-3 merge) ---
     "SyncIdentity": list(),       # Per-link sync principal (paper core contribution)
     "ConnectorHost": list(),      # Entra Connect Sync server

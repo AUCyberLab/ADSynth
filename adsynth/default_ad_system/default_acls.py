@@ -4,7 +4,7 @@ from adsynth.helpers.metagraph_extractor import extract_hyperedges
 from adsynth.helpers.objects import add_sub_objects
 from adsynth.templates.groups import DEPARTMENTS, STANDARD_GROUPS, get_departments, get_departments_list
 from adsynth.utils.parameters import get_dict_param_value
-from adsynth.DATABASE import ADMIN_USERS, DISABLED_USERS, DISTRIBUTION_GROUPS, ENABLED_USERS, LOCAL_ADMINS, NODE_GROUPS, NODES, FOLDERS, SECURITY_GROUPS, edge_operation, get_node_index
+from adsynth.DATABASE import ADMIN_USERS, DISABLED_USERS, DISTRIBUTION_GROUPS, EDGES, ENABLED_USERS, LOCAL_ADMINS, NODE_GROUPS, NODES, FOLDERS, SECURITY_GROUPS, edge_operation, get_node_index
 
 # Idea Ref: ADSimulator and Microsoft, https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/plan/security-best-practices/appendix-b--privileged-accounts-and-groups-in-active-directory
 def create_default_groups_acls(domain_name, domain_sid):
@@ -109,6 +109,13 @@ def create_control_over_leaf_objects(domain_name, rel_type, identity_name, nTier
     create_control_over_leaf_objects_not_t0_users(domain_name, rel_type, identity_name, nTiers, props, values, parameters, convert_to_digraph)
     
 
+def get_domain_controllers(domain_name):
+    """Indices of the computers in the OU DOMAIN CONTROLLERS."""
+    ou = NODES[get_node_index(cn("DOMAIN CONTROLLERS", domain_name) + "_OU", "name")]["id"]
+    ids = {edge["end"]["id"] for edge in EDGES if edge["label"] == "Contains" and edge["start"]["id"] == ou}
+    return {i for i in NODE_GROUPS["Computer"] if NODES[i]["id"] in ids}
+
+
 def create_control_over_leaf_objects_not_t0_users(domain_name, rel_type, identity_name, nTiers, props, values, parameters, convert_to_digraph = 0):
     start_index = get_node_index(cn(identity_name, domain_name) + "_Group", "name")
     props_hyperedge = props[:2]
@@ -146,7 +153,11 @@ def create_control_over_leaf_objects_not_t0_users(domain_name, rel_type, identit
         values_hyperedge = values[:2]
 
         # All computers
-        extract_hyperedges(cn(identity_name, domain_name), "Group", NODE_GROUPS["Computer"], "Computer", rel_type, props_hyperedge, values_hyperedge)
+        computers = NODE_GROUPS["Computer"]
+        if identity_name == "ACCOUNT OPERATORS":
+            domain_controllers = get_domain_controllers(domain_name)
+            computers = [i for i in computers if i not in domain_controllers]
+        extract_hyperedges(cn(identity_name, domain_name), "Group", computers, "Computer", rel_type, props_hyperedge, values_hyperedge)
 
         # All non-admin groups and normal users
         for i in range(lowest_tier_no_admin, nTiers):
@@ -299,12 +310,14 @@ def create_default_GenericAll(domain_name, nTiers, parameters, convert_to_digrap
         add_sub_objects(domain_name, g, "Group", sub_list, "OU", rel_type, False, props, values)
     
 
-    # DA + Acc Operators --> DC Comps
+    # DA --> DC Comps
+    # Account Operators manage accounts in the OUs of the domain, except the OU DOMAIN CONTROLLERS. Up to
+    # version 2.4.0, they had this right too.
+    # https://learn.microsoft.com/en-us/previous-versions/windows/it-pro/windows-server-2003/cc756898(v=ws.10)
     values = [True, False, "All"]
-    for g in ["ACCOUNT OPERATORS", "DOMAIN ADMINS"]:
-        start_index = get_node_index(cn(g, domain_name) + "_Group", "name")
-        end_index = get_node_index(cn("DOMAIN CONTROLLERS", domain_name) + "_OU", "name")
-        edge_operation(start_index, end_index, rel_type, props, values)
+    start_index = get_node_index(cn("DOMAIN ADMINS", domain_name) + "_Group", "name")
+    end_index = get_node_index(cn("DOMAIN CONTROLLERS", domain_name) + "_OU", "name")
+    edge_operation(start_index, end_index, rel_type, props, values)
 
  
 def add_default_acls(domain_name, start_name, acl_type, props, values, nTiers, lowest_tier, target_suffix):

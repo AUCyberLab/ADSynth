@@ -1,0 +1,40 @@
+{
+  "schema": {
+    "name": "ADSynthGrants",
+    "display_name": "Permissions of agents in ADSynth graphs",
+    "version": "v1.0.0",
+    "namespace": "ADSynth"
+  },
+  "node_kinds": [
+    {
+      "name": "ADSynth_DelegatedGrant",
+      "display_name": "Delegated Grant",
+      "description": "Permission of an agent to act for one user on one resource",
+      "is_display_kind": true,
+      "icon": "handshake",
+      "color": "#D9D9D9"
+    }
+  ],
+  "relationship_kinds": [
+    {
+      "name": "ADSynth_HasAppPermission",
+      "description": "Permission of an agent on the data of a resource, without control of the resource",
+      "is_traversable": false
+    },
+    {
+      "name": "ADSynth_GrantToAgent",
+      "description": "Agent that has the delegated permission",
+      "is_traversable": false
+    },
+    {
+      "name": "ADSynth_GrantForUser",
+      "description": "User for whom the agent can act",
+      "is_traversable": false
+    },
+    {
+      "name": "ADSynth_GrantOnResource",
+      "description": "Resource of the delegated permission",
+      "is_traversable": false
+    }
+  ]
+}
