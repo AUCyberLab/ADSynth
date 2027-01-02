@@ -715,9 +715,9 @@ class MainMenu(cmd.Cmd):
 			return
 		print("Creating Active Directory Certificate Services")
 		misconfigurations = create_certificate_services(self.domain, self.base_sid, self.parameters)
-		print(f"Number of misconfigured certificate templates = {len(misconfigurations)}")
-		for escalation, template, group in misconfigurations:
-			print(f"  {escalation}: {template}, for the members of {group}")
+		print(f"Number of misconfigurations = {len(misconfigurations)}")
+		for escalation, name, group in misconfigurations:
+			print(f"  {escalation}: {name}, for the members of {group}")
 
 
 	def generate_data(self, certificate_services=True):

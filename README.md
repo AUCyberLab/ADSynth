@@ -171,16 +171,16 @@ Active Directory Certificate Services (AD CS) issues certificates with which acc
 "ADCS": {"enabled": 1}
 ```
 
-The part is off by default. When it is on, all other objects and relationships of the graph stay the same for the same seed. The misconfigurations only add objects and relationships, so you can compare two graphs that differ in nothing else (`misconfigured` 0 and 100).
+The part is off by default. When it is on, all other objects and relationships of the graph stay the same for the same seed. Only the domain controllers get four new properties and the relationship `DCFor` to the domain. You can compare two graphs that differ only in the misconfigurations (`misconfigured` 0 and 100).
 
 | Setting | Default | Meaning |
 |---|---|---|
 | `enabled` | 0 | 1 adds AD CS. |
 | `nCAs` | 1 | Number of certificate authorities (CAs) that issue certificates to accounts. One offline root CA is always there too. |
 | `nTemplates` | 10 | Number of templates of the organization, in addition to 11 default templates. |
-| `misconfigured` | 35 | Chance in percent that the network has misconfigured templates. |
-| `nMisconfigurations` | 1 | Number of misconfigured templates in such a network. |
-| `classProbability` | `ESC1` 40, `ESC3` 10, `ESC4` 40, `ESC13` 10 | Weights of the classes in the next table. |
+| `misconfigured` | 35 | Chance in percent that the network has misconfigurations. |
+| `nMisconfigurations` | 1 | Number of misconfigurations in such a network. |
+| `classProbability` | `ESC1` 40, `ESC3` 10, `ESC4` 40, `ESC13` 10, all others 0 | Weights of the classes in the next two tables. |
 
 | Class | Misconfiguration | Relationship in the graph |
 |---|---|---|
@@ -189,7 +189,19 @@ The part is off by default. When it is on, all other objects and relationships o
 | [ESC4](https://specterops.io/blog/2021/06/17/certified-pre-owned/) | The requester can change a template. | `ADCSESC4` to the domain |
 | [ESC13](https://specterops.io/blog/2024/02/14/adcs-esc13-abuse-technique/) | A certificate gives the rights of a privileged group. | `ADCSESC13` to the group |
 
-The group that can use a misconfiguration is `DOMAIN USERS`, `DOMAIN COMPUTERS` or a random security group of a department. The server of a CA also has the relationship `GoldenCert` to the domain, because its administrator can sign any certificate.
+Five further classes are off by default, because they need unusual settings or rights. To use one of them, give it a weight, for example `"classProbability": {"ESC9": 1}`. Three terms are necessary to read the table. The security identifier (SID) is the unique number of an account. The user principal name (UPN) is its login name, and a user with control over an account can change it. TLS is the protocol for encrypted connections, over which accounts can log in too.
+
+| Class | Misconfiguration | Relationship in the graph |
+|---|---|---|
+| ESC6 | A CA accepts any account name that the requester adds to a request. In addition, either a template leaves the SID out of its certificates (a), or a domain controller accepts the UPN alone for a login over TLS (b). | [`ADCSESC6a`](https://bloodhound.specterops.io/resources/edges/adcs-esc6a) or [`ADCSESC6b`](https://bloodhound.specterops.io/resources/edges/adcs-esc6b) to the domain |
+| ESC9 | A template leaves the SID out of its certificates, and a domain controller accepts them. An attacker who controls a user (a) or a computer (b) can give it the name of another account. | [`ADCSESC9a`](https://bloodhound.specterops.io/resources/edges/adcs-esc9a) or [`ADCSESC9b`](https://bloodhound.specterops.io/resources/edges/adcs-esc9b) to the domain |
+| ESC10 | As ESC9, but a domain controller accepts the UPN alone for a login over TLS, so a default template is sufficient. | [`ADCSESC10a`](https://bloodhound.specterops.io/resources/edges/adcs-esc10a) or [`ADCSESC10b`](https://bloodhound.specterops.io/resources/edges/adcs-esc10b) to the domain |
+| ESC14 | A group can link a certificate of its own to the account of a domain administrator. | [`WriteAltSecurityIdentities`](https://bloodhound.specterops.io/resources/edges/write-alt-security-identities) to the administrator |
+| ESC16 | As ESC6, but the CA leaves the SID out of all certificates. | [`ADCSESC16`](https://bloodhound.specterops.io/resources/edges/adcs-esc16) to the domain |
+
+For ESC6, ESC9 and ESC10, ADSynth selects variant a or b at random. ESC6, ESC9, ESC10 and ESC16 also change settings of a CA or of a domain controller, and ESC9 and ESC10 add a right on a regular user or a workstation. One setting can open several escalations. For example, a domain controller that accepts the UPN alone allows ESC10 for everyone who controls a user. Microsoft [ended the support](https://support.microsoft.com/help/5014754) for the setting behind ESC9 in September 2025, so ESC9 exists only in networks without later updates.
+
+The group that can use a misconfiguration is `DOMAIN USERS`, `DOMAIN COMPUTERS` or a random security group of a department. For ESC16 and variant b of ESC6, all accounts can use it. The server of a CA also has the relationship `GoldenCert` to the domain, because its administrator can sign any certificate.
 
 Consider these points when you search for attack paths:
 
@@ -199,7 +211,7 @@ Consider these points when you search for attack paths:
 
 The exporter leaves out the escalations and the other relationships that BloodHound computes itself from the exported data.
 
-**Sources and assumptions.** Microsoft estimates that 30% to 40% of the environments with AD CS have at least one severe misconfiguration ([source](https://techcommunity.microsoft.com/blog/microsoftthreatprotectionblog/3980265)), and we use 35%. The weights of the classes, the templates of the organization and the groups with rights on them are our assumption. We follow the [default templates](https://learn.microsoft.com/en-us/windows-server/identity/ad-cs/certificate-template-concepts) of Microsoft, but simplify their access rights. The classes ESC2, ESC5 to ESC12 and ESC14 to ESC16 are missing. The command `generate_hybrid_v2` also writes a file with the on-premises part only, which has no AD CS.
+**Sources and assumptions.** Microsoft estimates that 30% to 40% of the environments with AD CS have at least one severe misconfiguration ([source](https://techcommunity.microsoft.com/blog/microsoftthreatprotectionblog/3980265)), and we use 35%. The estimate does not give the share of each class. The weights of the classes, the templates of the organization, the groups with rights on them and the details of the five further classes are our assumption. We follow the [default templates](https://learn.microsoft.com/en-us/windows-server/identity/ad-cs/certificate-template-concepts) of Microsoft, but simplify their access rights. The classes ESC2, ESC5, ESC7, ESC8, ESC11, ESC12 and ESC15 are missing. The command `generate_hybrid_v2` also writes a file with the on-premises part only, which has no AD CS.
 
 ## Hybrid mode in detail
 
@@ -261,7 +273,7 @@ Objects and edges that have no type in BloodHound get the prefix `ADSynth_`, for
 python tests/test_week2.py    # 48 tests — topology generators
 python tests/test_week3.py    # 60 tests — principals, NHIs, invariants
 python tests/test_regressions.py    # 170 tests — interactive commands, exports, corrected defects
-python tests/test_certificate_services.py    # 95 tests — AD CS, with a second calculation of every escalation
+python tests/test_certificate_services.py    # 113 tests — AD CS, with a second calculation of every escalation
 ```
 
 The first three suites include CLI end-to-end checks against `run.py` and exercise the deterministic-seed contract.

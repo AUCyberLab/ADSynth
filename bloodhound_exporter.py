@@ -30,9 +30,10 @@ Edges that BloodHound computes itself:
   SyncedTo, SyncedFrom, SYNCED_TO between users
       The properties onpremsyncenabled and onpremid of the Entra ID user.
   TrustedForNTAuth, IssuedSignedBy, EnterpriseCAFor, EnrollOnBehalfOf,
-  ExtendedByPolicy, GoldenCert, ADCSESC1, ADCSESC3, ADCSESC4, ADCSESC13
-      The properties of the certificate authorities and templates, and the
-      rights on them.
+  ExtendedByPolicy, GoldenCert, ADCSESC1, ADCSESC3, ADCSESC4, ADCSESC6a,
+  ADCSESC6b, ADCSESC9a, ADCSESC9b, ADCSESC10a, ADCSESC10b, ADCSESC13, ADCSESC16
+      The properties of the certificate authorities, the templates and the
+      domain controllers, and the rights on them and on accounts.
   AZAddMembers, AZAddSecret, AZResetPassword
       BloodHound derives them from roles only, so they have the prefix ADSynth_.
 
@@ -92,7 +93,7 @@ EDGE_KINDS: Dict[str, str] = {
         "GenericWrite", "GetChanges", "GetChangesAll", "HasSession", "MemberOf",
         "ReadLAPSPassword", "WriteDacl",
         "Enroll", "HostsCAService", "ManageCA", "ManageCertificates", "NTAuthStoreFor",
-        "OIDGroupLink", "PublishedTo", "RootCAFor",
+        "OIDGroupLink", "PublishedTo", "RootCAFor", "DCFor", "WriteAltSecurityIdentities",
         "AZContains", "AZHasRole", "AZKeyVaultContributor", "AZMemberOf",
         "AZOwns", "AZRunsAs", "AZVMContributor",
     )},
@@ -107,7 +108,8 @@ EDGE_KINDS: Dict[str, str] = {
 # Edges of AD CS that BloodHound computes from other data. We do not export them.
 COMPUTED_EDGES = (
     "TrustedForNTAuth", "IssuedSignedBy", "EnterpriseCAFor", "EnrollOnBehalfOf", "ExtendedByPolicy",
-    "GoldenCert", "ADCSESC1", "ADCSESC3", "ADCSESC4", "ADCSESC13",
+    "GoldenCert", "ADCSESC1", "ADCSESC3", "ADCSESC4", "ADCSESC6a", "ADCSESC6b", "ADCSESC9a", "ADCSESC9b",
+    "ADCSESC10a", "ADCSESC10b", "ADCSESC13", "ADCSESC16",
 )
 
 # Rights that BloodHound computes from the local groups of a computer:

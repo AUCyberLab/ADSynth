@@ -1,25 +1,32 @@
 """
 Relationships of AD CS that follow from other data: the chain of certificates, and the escalations
-GoldenCert, ADCSESC1, ADCSESC3, ADCSESC4 and ADCSESC13.
+GoldenCert, ADCSESC1, ADCSESC3, ADCSESC4, ADCSESC6a, ADCSESC6b, ADCSESC9a, ADCSESC9b, ADCSESC10a,
+ADCSESC10b, ADCSESC13 and ADCSESC16.
 
 BloodHound computes the same relationships after an upload, so bloodhound_exporter.py leaves them out. We
 follow the conditions of BloodHound CE 9.11.2 (packages/go/analysis/ad: adcs.go, adcscache.go, esc1.go,
-esc3.go, esc4.go, esc13.go and CalculateCrossProductNodeSets in ad.go), and we read them from the graph only.
+esc3.go, esc4.go, esc6.go, esc9.go, esc10.go, esc13.go, esc16.go and CalculateCrossProductNodeSets in ad.go),
+and we read them from the graph only.
 
 An escalation starts at the first group that has all the necessary rights, not at each of its members. All
-members of such a group, also through other groups, can therefore use the escalation.
+members of such a group, also through other groups, can therefore use the escalation. ESC9 and ESC10 start at
+each group or account that has a right on a suitable user or computer.
 """
 from collections import defaultdict
 
 from adsynth.DATABASE import EDGES, NODES, NODE_GROUPS, edge_operation
-from adsynth.adsynth_templates.certificate_templates import ANY_PURPOSE, CERTIFICATE_REQUEST_AGENT
+from adsynth.adsynth_templates.certificate_templates import ANY_PURPOSE, CERTIFICATE_REQUEST_AGENT, UPN_MAPPING
 
 # Every account is a member of these groups (AUTHENTICATED USERS and EVERYONE)
 GROUPS_OF_ALL_ACCOUNTS = ("S-1-5-11", "S-1-1-0")
 
 CHAIN_TYPES = ("TrustedForNTAuth", "IssuedSignedBy", "EnterpriseCAFor", "ExtendedByPolicy", "EnrollOnBehalfOf")
-ESCALATION_TYPES = ("GoldenCert", "ADCSESC1", "ADCSESC3", "ADCSESC4", "ADCSESC13")
+ESCALATION_TYPES = ("GoldenCert", "ADCSESC1", "ADCSESC3", "ADCSESC4", "ADCSESC6a", "ADCSESC6b", "ADCSESC9a",
+                    "ADCSESC9b", "ADCSESC10a", "ADCSESC10b", "ADCSESC13", "ADCSESC16")
 COMPUTED_TYPES = CHAIN_TYPES + ESCALATION_TYPES
+
+SID_EXTENSION = "1.3.6.1.4.1.311.25.2"      # the part of a certificate with the SID of the account
+CONTROL_RIGHTS = ("GenericAll", "GenericWrite", "Owns", "WriteOwner", "WriteDacl")
 
 
 def add_computed_edges():
@@ -164,10 +171,15 @@ class CertificateGraph:
         add(list(self.chain()))
         self.domains = {i: self.domains_of(i) for i in NODE_GROUPS["EnterpriseCA"]}
         self.published = {i: sorted(self.sources["PublishedTo", i]) for i in NODE_GROUPS["EnterpriseCA"]}
+        self.controllers = defaultdict(set)     # user or computer -> accounts and groups that control it
+        for (right, end), starts in self.sources.items():
+            if right in CONTROL_RIGHTS and (self.is_type(end, "User") or self.is_type(end, "Computer")):
+                self.controllers[end].update(starts)
         add(self.enrollment_agents())
         for authority, domains in self.domains.items():
             if domains:
-                for escalation in (self.golden_cert, self.esc1, self.esc3, self.esc4, self.esc13):
+                for escalation in (self.golden_cert, self.esc1, self.esc3, self.esc4, self.esc6, self.esc9,
+                                   self.esc10, self.esc13, self.esc16):
                     add(sorted(escalation(authority, domains)))
         return found
 
@@ -247,6 +259,90 @@ class CertificateGraph:
             found |= self.principals_with_all(on_authority, self.with_right(template, "GenericWrite"),
                                               self.with_right(template, "Enroll", "AllExtendedRights"))
         return {(p, "ADCSESC4", domain) for p in found for domain in domains}
+
+    def esc6(self, authority, domains):
+        """
+        The CA accepts any name that a requester adds to a request, and a domain controller accepts the
+        certificate, because (a) the template leaves out the SID or (b) the domain controller reads the UPN only.
+        """
+        if not self.get(authority, "isuserspecifiessanenabled"):
+            return set()
+        found = set()
+        for template in self.published[authority]:
+            if self.get(template, "requiresmanagerapproval") or not self.needs_no_signature(template):
+                continue
+            types = []
+            if self.get(template, "nosecurityextension") and self.get(template, "authenticationenabled"):
+                types += [("ADCSESC6a", domain) for domain in domains]
+            if self.get(template, "schannelauthenticationenabled"):
+                types += [("ADCSESC6b", domain) for domain in domains if self.accepts_upn(domain)]
+            if types:
+                principals = self.principals_with_all(self.enrollers(template), self.with_right(authority, "Enroll"))
+                found |= {(p, *end) for p in self.with_dns_name(principals, template) for end in types}
+        return found
+
+    def esc16(self, authority, domains):
+        """As ESC6, but the CA leaves the SID out of all certificates."""
+        if (not self.get(authority, "isuserspecifiessanenabled")
+                or SID_EXTENSION not in self.get(authority, "disabledextensions")):
+            return set()
+        found = set()
+        for template in self.published[authority]:
+            if self.issues_login_certificates(template):
+                principals = self.principals_with_all(self.enrollers(template), self.with_right(authority, "Enroll"))
+                found |= self.with_dns_name(principals, template)
+        return {(p, "ADCSESC16", domain) for p in found for domain in domains}
+
+    def esc9(self, authority, domains):
+        """A template leaves out the SID, and a domain controller accepts such certificates."""
+        domains = {domain for domain in domains if self.accepts_missing_sid(domain)}
+        templates = [t for t in self.published[authority] if domains and self.issues_login_certificates(t)
+                     and self.get(t, "nosecurityextension") and not self.get(t, "enrolleesuppliessubject")]
+        return self.renamed_accounts("ADCSESC9", templates, authority, domains)
+
+    def esc10(self, authority, domains):
+        """A domain controller reads the UPN only, so the template does not need to leave out the SID."""
+        domains = {domain for domain in domains if self.accepts_upn(domain)}
+        templates = [t for t in self.published[authority] if domains and self.get(t, "schannelauthenticationenabled")
+                     and not self.get(t, "requiresmanagerapproval") and self.needs_no_signature(t)
+                     and not self.get(t, "enrolleesuppliessubject")]
+        return self.renamed_accounts("ADCSESC10", templates, authority, domains)
+
+    def renamed_accounts(self, name, templates, authority, domains):
+        """
+        The attacker controls a user or computer that can enroll, and gives it the name of another account:
+        (a) the UPN, or (b) the DNS name of a computer.
+        """
+        found = set()
+        for template in templates:
+            victims = self.accounts_that_enroll(template, authority) & self.controllers.keys()
+            if self.get(template, "subjectaltrequireupn") or self.get(template, "subjectaltrequirespn"):
+                found |= {(p, name + "a") for v in self.with_dns_name(victims, template) for p in self.controllers[v]}
+            if self.get(template, "subjectaltrequiredns"):
+                found |= {(p, name + "b") for v in victims if self.is_type(v, "Computer") for p in self.controllers[v]}
+        return {(*start, domain) for start in found for domain in domains}
+
+    def accounts_that_enroll(self, template, authority):
+        """Single accounts that may enroll on the template and on the CA."""
+        accounts, for_all = [], []
+        for principals in (self.enrollers(template), self.with_right(authority, "Enroll")):
+            reach = set(principals).union(*(self.members(p) for p in principals))
+            accounts.append({p for p in reach if not self.is_type(p, "Group")})
+            for_all.append(bool(reach & self.groups_of_all))
+        if not any(for_all):
+            return accounts[0] & accounts[1]
+        # If all accounts have one of the two rights, the other right decides
+        return (accounts[1] if for_all[0] else set()) | (accounts[0] if for_all[1] else set())
+
+    def accepts_missing_sid(self, domain):
+        """A domain controller does not enforce the SID in a certificate."""
+        return any(NODES[i]["properties"].get("strongcertificatebindingenforcementraw") in (-1, 0, 1)
+                   for i in self.sources["DCFor", domain])
+
+    def accepts_upn(self, domain):
+        """A domain controller accepts the UPN only for a login over TLS. The number -1 means: no value."""
+        values = [NODES[i]["properties"].get("certificatemappingmethodsraw", -1) for i in self.sources["DCFor", domain]]
+        return any(value != -1 and value & UPN_MAPPING for value in values)
 
     def esc13(self, authority, domains):
         """A login with the certificate gives the rights of the group that is linked to its issuance policy."""

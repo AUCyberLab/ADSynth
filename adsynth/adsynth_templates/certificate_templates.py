@@ -11,7 +11,9 @@ A template has these keys. We leave out a key that has its default value.
   subject     the requester chooses the subject of the certificate (default False)
   approval    a certificate manager approves each request (default False)
   signatures  number of signatures by an enrollment agent that a request needs (default 0)
-  dns         the certificate has the DNS name of the requester, which users do not have (default False)
+  dns         the certificate has the DNS name of the requester, which users do not have (default False). Without
+              this key and without the key subject, the certificate has the user principal name (UPN) of the requester
+  no_sid      the certificate does not have the security identifier (SID) of the requester (default False)
   policy      name of the issuance policy in the certificate (default None)
 
 Sources:
@@ -21,6 +23,8 @@ Sources:
       https://specterops.io/blog/2021/06/17/certified-pre-owned/
   Conditions for ESC13
       https://specterops.io/blog/2024/02/14/adcs-esc13-abuse-technique/
+  Conditions for ESC6, ESC9, ESC10, ESC16 and the right behind ESC14
+      https://bloodhound.specterops.io/resources/edges/adcs-esc6a and the pages on the other edges
 The names and the rights of the templates in CUSTOM_TEMPLATES and MISCONFIGURED_TEMPLATES are our assumption.
 """
 
@@ -90,13 +94,31 @@ CUSTOM_TEMPLATES = [
 ]
 
 # Templates with one misconfiguration each. We add the group that can use it (see certificate_services.py).
+# The templates for ESC6a, ESC9a and ESC9b allow an escalation only together with a setting of a CA or a
+# domain controller. ESC6b, ESC10, ESC14 and ESC16 need no template of their own.
 MISCONFIGURED_TEMPLATES = {
     "ESC1": {"name": "Partner Access", "enroll": [], "subject": True, "ekus": [CLIENT_AUTHENTICATION]},
     "ESC3": {"name": "Help Desk Enrollment Agent", "enroll": [], "ekus": [CERTIFICATE_REQUEST_AGENT]},
     "ESC4": {"name": "Department Login", "enroll": [], "ekus": [CLIENT_AUTHENTICATION]},
     "ESC13": {"name": "Privileged Smart Card", "enroll": [], "policy": "Privileged Access",
               "ekus": [CLIENT_AUTHENTICATION, SMART_CARD_LOGON]},
+    "ESC6a": {"name": "Legacy Login", "enroll": [], "no_sid": True, "ekus": [CLIENT_AUTHENTICATION]},
+    "ESC9a": {"name": "Legacy VPN User", "enroll": ["DOMAIN USERS"], "no_sid": True, "ekus": [CLIENT_AUTHENTICATION]},
+    "ESC9b": {"name": "Legacy VPN Computer", "enroll": ["DOMAIN COMPUTERS"], "no_sid": True, "dns": True,
+              "ekus": [CLIENT_AUTHENTICATION]},
 }
+
+# Settings of a domain controller for a login with a certificate: (number in the registry, its meaning)
+# https://support.microsoft.com/help/5014754
+FULL_ENFORCEMENT = (2, "Full enforcement mode")     # the certificate must belong to the account for sure
+COMPATIBILITY_MODE = (1, "Compatibility mode")      # a certificate without a SID is accepted too
+UPN_MAPPING = 0x04                                  # a login over TLS (Schannel) with the UPN only
+MAPPING_METHODS = {
+    0x04: "0x04: User principal name (UPN/SAN)",
+    0x08: "0x08: Kerberos service-for-user (S4U) certificate",
+    0x10: "0x10: Kerberos service-for-user (S4U) explicit certificate",
+}
+DEFAULT_MAPPING_METHODS = 0x18
 
 # Issuance policies that AD CS creates by default, with the end of their object identifier (OID)
 ISSUANCE_POLICIES = {"Low Assurance": "1.400", "Medium Assurance": "1.401", "High Assurance": "1.402"}

@@ -4,8 +4,10 @@ the rights on them, and misconfigurations that allow an account to gain control 
 
 The part is off by default (setting ADCS.enabled). It runs after all other parts of a graph and has its
 own random numbers, which depend only on the seed. With this part switched on, all other objects and
-relationships therefore stay the same. The misconfigurations have a second sequence of random numbers and
-add objects and relationships only, so that two graphs with and without them differ in nothing else.
+relationships therefore stay the same. Only the domain controllers get additional properties, and the
+relationship DCFor to the domain. The misconfigurations have a second sequence of random numbers. They add
+objects and relationships, and the classes ESC6, ESC9, ESC10 and ESC16 also change settings of a CA or of a
+domain controller. Two graphs with and without misconfigurations differ in nothing else.
 
 We follow the design with two levels: a root CA that is offline and issues certificates to CAs only, and
 enterprise CAs that issue certificates to accounts.
@@ -14,20 +16,23 @@ import random
 import time
 import uuid
 
-from adsynth.DATABASE import EDGES, NODES, SECURITY_GROUPS, edge_operation, get_node_index, next_free_sid, node_operation
+from adsynth.DATABASE import (
+    EDGES, ENABLED_USERS, NODES, SECURITY_GROUPS, WS_TIERS, edge_operation, get_node_index, next_free_sid, node_operation)
 from adsynth.adsynth_templates.certificate_templates import (
-    AUTHENTICATION_EKUS, CERTIFICATE_REQUEST_AGENT, CUSTOM_TEMPLATES, DEFAULT_TEMPLATES, ISSUANCE_POLICIES,
-    MISCONFIGURED_TEMPLATES)
+    ANY_PURPOSE, AUTHENTICATION_EKUS, CERTIFICATE_REQUEST_AGENT, CLIENT_AUTHENTICATION, COMPATIBILITY_MODE,
+    CUSTOM_TEMPLATES, DEFAULT_MAPPING_METHODS, DEFAULT_TEMPLATES, FULL_ENFORCEMENT, ISSUANCE_POLICIES,
+    MAPPING_METHODS, MISCONFIGURED_TEMPLATES, UPN_MAPPING)
 from adsynth.entities.acls import cn
 from adsynth.helpers.distinguished_names import get_dn_leaf_objects
 from adsynth.helpers.getters import get_num_tiers, get_single_int_param_value
 from adsynth.helpers.metagraph_extractor import extract_rights_on_ous
-from adsynth.synthesizer.certificate_escalations import add_computed_edges
+from adsynth.synthesizer.certificate_escalations import SID_EXTENSION, add_computed_edges
 from adsynth.utils.computers import generate_client_service_pricipal_names
 from adsynth.utils.domains import get_domain_dn
 from adsynth.utils.parameters import get_dict_param_value, get_int_param_value, get_perc_param_value
 
 ADMIN_GROUPS = ("DOMAIN ADMINS", "ENTERPRISE ADMINS")
+ESCALATION_CLASSES = ("ESC1", "ESC3", "ESC4", "ESC13", "ESC6", "ESC9", "ESC10", "ESC14", "ESC16")
 
 # An account cannot take over an object through these relationships, so an attack path must not follow them
 NOT_TRAVERSABLE = (["traversable"], [False])
@@ -39,12 +44,13 @@ def certificate_services_enabled(parameters):
 
 
 def create_certificate_services(domain_name, domain_sid, parameters):
-    """Add AD CS to a finished graph, and return the misconfigurations as a list of (class, template, group)."""
+    """Add AD CS to a finished graph, and return the misconfigurations as a list of (class, object, group)."""
     seed = get_single_int_param_value("seed", parameters)
     number = seed if seed > 0 else random.SystemRandom().getrandbits(64)      # the seed 0 means: no seed
     services = CertificateServices(domain_name, domain_sid, parameters, random.Random(f"ADCS {number}"))
     services.create_authorities(get_int_param_value("ADCS", "nCAs", parameters))
     services.create_templates(get_int_param_value("ADCS", "nTemplates", parameters))
+    services.configure_domain_controllers()
     misconfigurations = services.add_misconfigurations(random.Random(f"ADCS misconfigurations {number}"))
     services.complete_directed_graph()
     add_computed_edges()
@@ -57,7 +63,8 @@ class CertificateServices:
         self.domain_name, self.domain_sid, self.parameters, self.rng = domain_name, domain_sid, parameters, rng
         self.services_dn = f"CN=Public Key Services,CN=Services,CN=Configuration,{get_domain_dn(domain_name)}"
         self.domain = get_node_index(domain_sid, "objectid")
-        self.hosts, self.authorities, self.policies = [], [], {}
+        self.hosts, self.authorities, self.domain_controllers = [], [], []
+        self.policies, self.publishers = {}, {}     # name -> policy, template -> CAs that publish it
 
         # Objects of AD CS are in containers of the configuration partition
         self.containers = {}
@@ -72,6 +79,12 @@ class CertificateServices:
 
     def group(self, name):
         return get_node_index(cn(name, self.domain_name) + "_Group", "name")
+
+    def direct_members(self, name, kind):
+        """Direct members of a group that have a type, in the order of the graph."""
+        group = NODES[self.group(name)]["id"]
+        members = {edge["start"]["id"] for edge in EDGES if edge["label"] == "MemberOf" and edge["end"]["id"] == group}
+        return [i for i, node in enumerate(NODES) if node["id"] in members and kind in node["labels"]]
 
     def add_object(self, kind, name, dn, rng, **properties):
         """Add an object that has a random GUID as its identifier."""
@@ -179,6 +192,25 @@ class CertificateServices:
         self.hosts.append(index)
         return index
 
+    def configure_domain_controllers(self):
+        """Give every domain controller the secure settings for a login with a certificate."""
+        self.domain_controllers = self.direct_members("DOMAIN CONTROLLERS", "Computer")
+        for index in self.domain_controllers:
+            self.set_binding(index, FULL_ENFORCEMENT)
+            self.set_mapping_methods(index, DEFAULT_MAPPING_METHODS)
+            edge_operation(index, self.domain, "DCFor", ["isacl"], [False])
+
+    @staticmethod
+    def set_binding(index, value):
+        NODES[index]["properties"].update(
+            strongcertificatebindingenforcementraw=value[0], strongcertificatebindingenforcement=value[1])
+
+    @staticmethod
+    def set_mapping_methods(index, value):
+        NODES[index]["properties"].update(
+            certificatemappingmethodsraw=value,
+            certificatemappingmethods=[text for flag, text in MAPPING_METHODS.items() if value & flag])
+
     def complete_directed_graph(self):
         """In a directed graph, give the rights on the OUs of the new servers also on the servers themselves."""
         if get_single_int_param_value("convert_to_directed_graphs", self.parameters):
@@ -197,20 +229,22 @@ class CertificateServices:
 
     def add_template(self, template, name, rng, authorities):
         ekus, signatures, dns = template["ekus"], template.get("signatures", 0), template.get("dns", False)
-        policy = template.get("policy")
+        policy, subject = template.get("policy"), template.get("subject", False)
         index = self.add_pki_object(
             "CertTemplate", name, "Certificate Templates", rng, displayname=name,
             oid=f"{self.oid}.{rng.randrange(10**6, 10**7)}.{rng.randrange(10**6, 10**7)}",
             schemaversion=template.get("version", 2),
             ekus=ekus, effectiveekus=ekus,
             authenticationenabled=not ekus or any(eku in AUTHENTICATION_EKUS for eku in ekus),
-            enrolleesuppliessubject=template.get("subject", False),
+            schannelauthenticationenabled=not ekus or CLIENT_AUTHENTICATION in ekus or ANY_PURPOSE in ekus,
+            enrolleesuppliessubject=subject,
             requiresmanagerapproval=template.get("approval", False),
             authorizedsignatures=signatures,
             applicationpolicies=[CERTIFICATE_REQUEST_AGENT] if signatures else [],
             certificatepolicy=[NODES[self.policies[policy]]["properties"]["certtemplateoid"]] if policy else [],
             subjectaltrequiredns=dns, subjectaltrequiredomaindns=False,
-            nosecurityextension=False)
+            subjectaltrequireupn=not dns and not subject, subjectaltrequirespn=False,
+            nosecurityextension=template.get("no_sid", False))
         for group in template["enroll"]:
             if group == "DEPARTMENT":
                 self.add_enrollment_right(self.department_group(rng), index)
@@ -220,6 +254,7 @@ class CertificateServices:
                 self.add_enrollment_right(self.group(f"T{get_num_tiers(self.parameters) - 1} Server Management"), index)
         for authority in authorities:
             edge_operation(index, authority, "PublishedTo", *NOT_TRAVERSABLE)
+        self.publishers[index] = authorities
         return index
 
     # ------------------------------------------------------------------ misconfigurations
@@ -228,32 +263,104 @@ class CertificateServices:
         if rng.random() * 100 >= get_perc_param_value("ADCS", "misconfigured", self.parameters):
             return []
         shares = get_dict_param_value("ADCS", "classProbability", self.parameters)
-        unknown = set(shares) - set(MISCONFIGURED_TEMPLATES)
+        unknown = set(shares) - set(ESCALATION_CLASSES)
         if unknown or sum(shares.values()) <= 0 or min(shares.values()) < 0:
-            raise ValueError(f"ADCS.classProbability needs positive weights for {', '.join(MISCONFIGURED_TEMPLATES)}"
+            raise ValueError(f"ADCS.classProbability needs positive weights for {', '.join(ESCALATION_CLASSES)}"
                              + (f", not for {', '.join(sorted(unknown))}" if unknown else ""))
 
         added = []
-        for i in range(get_int_param_value("ADCS", "nMisconfigurations", self.parameters)):
+        for _ in range(get_int_param_value("ADCS", "nMisconfigurations", self.parameters)):
             escalation = rng.choices(list(shares), weights=list(shares.values()))[0]
-            template = MISCONFIGURED_TEMPLATES[escalation]
             copy = sum(known == escalation for known, _, _ in added)
             suffix = f" {copy + 1}" if copy else ""
-            if escalation == "ESC13":
-                self.add_linked_policy(template["policy"], suffix, rng)
-                template = dict(template, policy=template["policy"] + suffix)
-            index = self.add_template(template, template["name"] + suffix, rng, [rng.choice(self.authorities)])
-
-            # The group that can use the misconfiguration has many members without privileges
-            group = rng.choice(["DOMAIN USERS", "DOMAIN COMPUTERS", "DEPARTMENT"])
-            group = self.department_group(rng) if group == "DEPARTMENT" else self.group(group)
-            right = rng.choice(["GenericAll", "WriteDacl", "GenericWrite"]) if escalation == "ESC4" else "Enroll"
-            if right != "Enroll":
-                edge_operation(group, index, right, *RIGHT)
-            if right in ("Enroll", "GenericWrite"):     # a group with GenericWrite needs the right to enroll too
-                self.add_enrollment_right(group, index)
-            added.append((escalation, NODES[index]["properties"]["name"], NODES[group]["properties"]["name"]))
+            add = {"ESC6": self.add_esc6, "ESC9": self.add_esc9_or_esc10, "ESC10": self.add_esc9_or_esc10,
+                   "ESC14": self.add_esc14, "ESC16": self.add_esc16}.get(escalation, self.add_misconfigured_template)
+            result = add(escalation, suffix, rng)
+            if result:
+                index, group = result
+                added.append((escalation, NODES[index]["properties"]["name"], NODES[group]["properties"]["name"]))
         return added
+
+    def large_group(self, rng):
+        """A group that has many members without privileges."""
+        group = rng.choice(["DOMAIN USERS", "DOMAIN COMPUTERS", "DEPARTMENT"])
+        return self.department_group(rng) if group == "DEPARTMENT" else self.group(group)
+
+    def add_misconfigured_template(self, escalation, suffix, rng):
+        """ESC1, ESC3, ESC4 and ESC13, and the template for ESC6a."""
+        template = MISCONFIGURED_TEMPLATES[escalation]
+        if escalation == "ESC13":
+            self.add_linked_policy(template["policy"], suffix, rng)
+            template = dict(template, policy=template["policy"] + suffix)
+        index = self.add_template(template, template["name"] + suffix, rng, [rng.choice(self.authorities)])
+
+        group = self.large_group(rng)
+        right = rng.choice(["GenericAll", "WriteDacl", "GenericWrite"]) if escalation == "ESC4" else "Enroll"
+        if right != "Enroll":
+            edge_operation(group, index, right, *RIGHT)
+        if right in ("Enroll", "GenericWrite"):     # a group with GenericWrite needs the right to enroll too
+            self.add_enrollment_right(group, index)
+        return index, group
+
+    def add_esc6(self, escalation, suffix, rng):
+        """
+        A CA accepts any name that a requester adds to a request.
+        ESC6a: a template whose certificates do not have the SID of the requester is published on the CA.
+        ESC6b: a domain controller accepts the UPN only, so that all templates for a login are sufficient.
+        """
+        if rng.random() < 0.5:
+            index, group = self.add_misconfigured_template("ESC6a", suffix, rng)
+            authority = self.publishers[index][0]
+        else:
+            index = authority = rng.choice(self.authorities)
+            group = self.group("DOMAIN USERS")      # through the default template User
+            self.accept_upn(rng)
+        NODES[authority]["properties"]["isuserspecifiessanenabled"] = True
+        return index, group
+
+    def add_esc16(self, escalation, suffix, rng):
+        """As ESC6, but the CA leaves the SID out of all certificates."""
+        authority = rng.choice(self.authorities)
+        NODES[authority]["properties"].update(isuserspecifiessanenabled=True, disabledextensions=[SID_EXTENSION])
+        return authority, self.group("DOMAIN USERS")
+
+    def add_esc9_or_esc10(self, escalation, suffix, rng):
+        """
+        A group controls another account, gives it the name of an administrator, and requests a certificate
+        as this account. In the variants a and b, the account is a user or a computer.
+        ESC9: the certificates of a template have no SID, and a domain controller accepts them.
+        ESC10: a domain controller accepts the UPN only, so that all templates for a login are sufficient.
+        """
+        users = [name + "_User" for tier in ENABLED_USERS for name in tier]
+        computers = [name + "_Computer" for tier in WS_TIERS for name in tier]
+        variant = rng.choice("ab")
+        if not (users if variant == "a" else computers):
+            variant = "b" if variant == "a" else "a"
+        accounts = users if variant == "a" else computers
+        if not accounts:
+            return None
+        victim = get_node_index(rng.choice(accounts), "name")
+        group = self.large_group(rng)
+        edge_operation(group, victim, rng.choice(["GenericAll", "WriteDacl", "GenericWrite"]), *RIGHT)
+        if escalation == "ESC10":
+            self.accept_upn(rng)
+            return victim, group
+        template = MISCONFIGURED_TEMPLATES["ESC9" + variant]
+        index = self.add_template(template, template["name"] + suffix, rng, [rng.choice(self.authorities)])
+        self.set_binding(rng.choice(self.domain_controllers), COMPATIBILITY_MODE)
+        return index, group
+
+    def add_esc14(self, escalation, suffix, rng):
+        """A group can link a certificate of its own to the account of a domain administrator."""
+        admins = [i for i in self.direct_members("DOMAIN ADMINS", "User") if NODES[i]["properties"].get("enabled")]
+        if not admins:
+            return None
+        admin, group = rng.choice(admins), self.large_group(rng)
+        edge_operation(group, admin, "WriteAltSecurityIdentities", *RIGHT)
+        return admin, group
+
+    def accept_upn(self, rng):
+        self.set_mapping_methods(rng.choice(self.domain_controllers), DEFAULT_MAPPING_METHODS | UPN_MAPPING)
 
     def add_linked_policy(self, name, suffix, rng):
         """
